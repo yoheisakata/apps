@@ -234,21 +234,21 @@ final class OneDriveSyncViewModel: ObservableObject {
                 )
                 for line in diff.addedLines {
                     if let path = RsyncSync.extractPath(from: line) {
-                        handle.appendLog("  + \(path)")
-                        changes.append(FileChange(folder: name, kind: .added, path: path, reason: nil))
+                        handle.appendLog("  + \(source.appendingPathComponent(name).appendingPathComponent(path).path)")
+                        changes.append(FileChange(folder: name, kind: .added, path: source.appendingPathComponent(name).appendingPathComponent(path).path, reason: nil))
                     }
                 }
                 for line in diff.modifiedLines {
                     if let path = RsyncSync.extractPath(from: line) {
                         let reason = RsyncSync.changeReason(from: line)
-                        handle.appendLog("  ~ \(path)" + (reason.isEmpty ? "" : "  (\(reason))"))
-                        changes.append(FileChange(folder: name, kind: .modified, path: path, reason: reason.isEmpty ? nil : reason))
+                        handle.appendLog("  ~ \(source.appendingPathComponent(name).appendingPathComponent(path).path)" + (reason.isEmpty ? "" : "  (\(reason))"))
+                        changes.append(FileChange(folder: name, kind: .modified, path: source.appendingPathComponent(name).appendingPathComponent(path).path, reason: reason.isEmpty ? nil : reason))
                     }
                 }
                 for line in diff.deletedLines {
                     if let path = RsyncSync.extractPath(from: line) {
-                        handle.appendLog("  - \(path)")
-                        changes.append(FileChange(folder: name, kind: .deleted, path: path, reason: nil))
+                        handle.appendLog("  - \(target.appendingPathComponent(name).appendingPathComponent(path).path)")
+                        changes.append(FileChange(folder: name, kind: .deleted, path: target.appendingPathComponent(name).appendingPathComponent(path).path, reason: nil))
                     }
                 }
                 handle.appendLog("差分: 追加=\(diff.addCount) 更新=\(diff.modCount) 削除=\(diff.delCount)")

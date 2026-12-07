@@ -185,7 +185,8 @@ private struct ResultsTable: View {
 /// 差分確認で見つかった追加/更新/削除ファイルの一覧。フォルダごとにSectionでまとめ、
 /// 色分けしたアイコンで種別を示す(緑=追加/青=更新/赤=削除)。`List`はSwiftUIの標準機能で
 /// 行を遅延描画するため、数百〜数千件規模の差分でも軽い(`Grid`は非遅延なので不向き)。
-private struct FileChangesList: View {
+/// 汎用の「同期」ペイン(`SyncView`)も、親ディレクトリを`folder`にして同じ一覧を使う。
+struct FileChangesList: View {
     let changes: [OneDriveSyncViewModel.FileChange]
 
     private var grouped: [(folder: String, items: [OneDriveSyncViewModel.FileChange])] {
@@ -196,7 +197,7 @@ private struct FileChangesList: View {
     var body: some View {
         List {
             ForEach(grouped, id: \.folder) { group in
-                Section(header: Text("\(group.folder) (\(group.items.count)件)")) {
+                Section(header: Text("\(group.folder.isEmpty ? "(直下)" : group.folder) (\(group.items.count)件)")) {
                     ForEach(group.items) { change in
                         row(change)
                     }

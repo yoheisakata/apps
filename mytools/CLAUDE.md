@@ -469,6 +469,11 @@ swift build                      # コンパイル確認のみ(GUI 起動・目�
   呼ぶ前に`JobRunner.shared.isRunning`を確認し、他のジョブ実行中なら
   (`JobRunner`は使わないこのペイン自身は待たされないが、写真整理等の裏の処理と
   ファイル操作が競合しうるため)実行せず既存の`errorMessage`アラートで警告する。
+- `ViewModels/SyncViewModel.swift` + `Views/SyncView.swift` — 汎用「同期」ペイン。差分の詳細表示
+  (2026-12-07): 差分確認後、`SyncViewModel.fileChanges`(`OneDriveSyncViewModel.FileChange`を流用、
+  `folder`=親ディレクトリ・`path`=絶対パス — 追加/更新はソース側、削除はターゲット側)を`Views/OneDriveSyncView.swift`の`FileChangesList`
+  (この時privateから内部公開に変更)で一覧表示し、ジョブログにも`+`/`~`/`-`行を出す。
+  OneDrive同期側の`fileChanges`も同日から`path`を絶対パスで持つ(`folder`はサブフォルダ名のまま。永続化済みの旧データは相対パスのまま表示される)。OneDrive同期と違い`fileChanges`は永続化しない(ソース/ターゲット変更時・再確認時にクリア)。
 - `ViewModels/OneDriveSyncViewModel.swift` + `Views/OneDriveSyncView.swift` — 「OneDrive同期」
   ペイン(2026-08-10、`JobKind.oneDriveSync`)。汎用の「同期」ペイン(`SyncViewModel`/
   `SyncView`、2つのHDD間の丸ごとミラーリング)とは別物 — OneDrive直下には同期不要な

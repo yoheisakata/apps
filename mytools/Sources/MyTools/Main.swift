@@ -1,6 +1,6 @@
 import SwiftUI
 
-let appVersion = "1.4.0"
+let appVersion = "1.5.3"
 
 @main
 struct MyToolsApp: App {

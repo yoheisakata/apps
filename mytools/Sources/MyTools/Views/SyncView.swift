@@ -22,6 +22,16 @@ struct SyncView: View {
                 .buttonStyle(.bordered)
                 .disabled(jobRunner.isRunning || !model.sourceExists || !model.targetExists)
 
+                if !model.fileChanges.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("変更ファイル (\(model.fileChanges.count)件)").font(.headline)
+                        FileChangesList(changes: model.fileChanges)
+                    }
+                    .padding(12)
+                    .background(Color(nsColor: .controlBackgroundColor))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
+
                 if let diff = model.lastDiff {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 16) {

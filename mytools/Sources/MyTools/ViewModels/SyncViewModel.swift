@@ -6,6 +6,8 @@ final class SyncViewModel: ObservableObject {
     @Published var sourcePath: String
     @Published var targetPath: String
     @Published var lastDiff: SyncDiff?
+    /// 直近の差分確認で見つかった追加/更新/削除ファイル(親ディレクトリを`folder`にする)。
+    @Published var fileChanges: [OneDriveSyncViewModel.FileChange] = []
     @Published var showConfirm = false
     @Published var errorMessage: String?
 
@@ -22,6 +24,7 @@ final class SyncViewModel: ObservableObject {
         sourcePath = url.path
         UserDefaults.standard.set(sourcePath, forKey: "sync.source")
         lastDiff = nil
+        fileChanges = []
     }
 
     func pickTarget() {
@@ -29,6 +32,7 @@ final class SyncViewModel: ObservableObject {
         targetPath = url.path
         UserDefaults.standard.set(targetPath, forKey: "sync.target")
         lastDiff = nil
+        fileChanges = []
     }
 
     private func choose() -> URL? {
@@ -42,6 +46,7 @@ final class SyncViewModel: ObservableObject {
         UserDefaults.standard.set(sourcePath, forKey: "sync.source")
         UserDefaults.standard.set(targetPath, forKey: "sync.target")
         lastDiff = nil
+        fileChanges = []
         errorMessage = nil
         let source = URL(fileURLWithPath: sourcePath)
         let target = URL(fileURLWithPath: targetPath)
@@ -53,9 +58,39 @@ final class SyncViewModel: ObservableObject {
                 onCancel: { handle.onCancel($0) },
                 checkCancel: { try Task.checkCancellation() }
             )
+            let changes = Self.fileChanges(from: diff, source: source, target: target)
+            for change in changes {
+                switch change.kind {
+                case .added: handle.appendLog("  + \(change.path)")
+                case .modified: handle.appendLog("  ~ \(change.path)" + (change.reason.map { "  (\($0))" } ?? ""))
+                case .deleted: handle.appendLog("  - \(change.path)")
+                }
+            }
             handle.appendLog("\n差分: 追加=\(diff.addCount) 更新=\(diff.modCount) 削除=\(diff.delCount)")
-            await MainActor.run { self?.lastDiff = diff }
+            await MainActor.run {
+                self?.lastDiff = diff
+                self?.fileChanges = changes
+            }
         }
+    }
+
+    /// rsyncのitemize行を一覧表示用に変換する。グループ分けのキーは親ディレクトリ(相対)、
+    /// `path`は絶対パス — 追加/更新はソース側、削除はターゲット側(ターゲットにしか無いため)。
+    nonisolated private static func fileChanges(from diff: SyncDiff, source: URL, target: URL) -> [OneDriveSyncViewModel.FileChange] {
+        func make(_ lines: [String], _ kind: OneDriveSyncViewModel.FileChange.Kind) -> [OneDriveSyncViewModel.FileChange] {
+            let base = kind == .deleted ? target : source
+            return lines.compactMap { (line: String) -> OneDriveSyncViewModel.FileChange? in
+                guard let path = RsyncSync.extractPath(from: line) else { return nil }
+                let reason = kind == .modified ? RsyncSync.changeReason(from: line) : ""
+                return OneDriveSyncViewModel.FileChange(
+                    folder: (path as NSString).deletingLastPathComponent,
+                    kind: kind,
+                    path: base.appendingPathComponent(path).path,
+                    reason: reason.isEmpty ? nil : reason
+                )
+            }
+        }
+        return make(diff.addedLines, .added) + make(diff.modifiedLines, .modified) + make(diff.deletedLines, .deleted)
     }
 
     /// 差分確認済みであることが前提。確認ダイアログを開く。
