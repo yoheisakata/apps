@@ -2,16 +2,12 @@ import AppKit
 
 // 手動の璃央仕分け(2026-11-09)。Tinder風に写真を1枚ずつ表示し、
 // → (右) = 璃央が写っている / ← (左) = 璃央以外(削除候補)として仕分ける。
-// 結果は`ManualLabelStore`に永続化され、フィルターの「仕分け」で絞り込める。
-// 左に仕分けても**その場では削除しない**(削除は表示メニューの「璃央以外をゴミ箱へ」で
-// 確認の上まとめて行う)。自動判定(`RioMatcher.swift`)とは独立した仕組み。
+// 結果は`ManualLabelStore`に永続化され、サイドバーの「未仕分け / 璃央 / 璃央以外」アルバムで見られる。
+// 左に仕分けても**その場では削除しない**(削除はサイドバーの「「璃央以外」をゴミ箱へ…」で
+// 確認の上まとめて行う)。2026-12-04 に自動判定(RioMatcher.swift)を廃止し、璃央の判定はこの手動仕分けだけになった。
 
 enum ManualLabel: String, Codable {
     case rio, other
-}
-
-enum ManualFilter: Int {
-    case all = 0, rio, other, unlabeled
 }
 
 /// 写真パス → 仕分け結果。`~/Library/Application Support/MyGallery/rio-labels.json`。

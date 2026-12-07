@@ -24,7 +24,7 @@ myslideshow-ipadと同様、pure Foundationのため無変更で動く)。**別�
 - `Sources/GallerySettings.swift` — スライドショー設定(UserDefaults)と
   `NSOutlineView.syncSingleColumnWidthToBounds()`。
 - `Sources/SlideshowController.swift` — 自動連続再生スライドショー。`FilenameDateParser`も同居。
-- `Sources/RioMatcher.swift` — 璃央フィルター(下記)。
+- `Sources/SortMode.swift` — 璃央の手動仕分け(下記)。`RioMatcher.swift` は v1.16 で削除。
 
 `build.sh` の`swiftc`呼び出しはファイルを明示的に列挙している(グロブではない)。
 **新しい `.swift` ファイルを追加したら `build.sh` の `build()`/`needs_build()` 両方に
@@ -37,6 +37,12 @@ myslideshow-ipadと同様、pure Foundationのため無変更で動く)。**別�
 なって「このバージョンのmacOSでは使えません」と起動を拒否された。SPMアプリは
 `Package.swift`の`platforms`で明示しているので影響しないが、`swiftc`直叩きのアプリ
 (このアプリと`mymarkdown/`)は同じ罠を踏む。この`-target`指定は外さないこと。
+
+## グリッドのサムネイルは縦横比を保つ(2026-12-03、v1.12.3)
+
+`PhotoCell`の`FillImageView`は`.resizeAspect`(正方形に切り抜かず、余白は背景色)。重複検出の
+`DuplicateItemCard`は従来どおり`.resizeAspectFill`(切り抜き)。`FillImageView`は`contentsGravity`が
+そのまま効く(オフスクリーン描画で確認済み)ので、表示の比率を変えたいときは`gravity`だけ変えればよい。
 
 ## OneDrive機能は削除済み(2026-11-09、v1.6)
 
@@ -206,6 +212,9 @@ falseへ戻す処理はしていない(他の画面がmouseMovedを実装して�
   操作する。ボタンの`state`は`showDateBadge`のdidSetで毎回明示的に同期している
   (`dateBadgeButton`がweak参照、`.pushOnPushOff`自体のクリック時自動反転には
   頼っていない ― `showDateBadge`が唯一のsource of truth)。
+  **2026-12-04(v1.14)**: ツールバーの月日/ファイルサイズボタン(`dateBadgeItemID`/`sizeBadgeItemID`)は廃止し、
+  サイドバーのチェックボックス(`SidebarViewController.dateBadgeCheck`/`sizeBadgeCheck`)へ移した。
+  アルバムとフィルターの間にある。`dateBadgeButton`/`sizeBadgeButton` はこのチェックボックスを指すので、同期の仕組みは変わらない。
   - 表示形式は`"MMM d"`(例: `Jan 1`)、`locale`を`en_US_POSIX`に固定した
     `DateFormatter`(`GridViewController.monthDayFormatter`) ― アプリ全体は
     日本語UIだが、この日付表記だけ意図的に英語(「1/1じゃなくてJan 1」という
@@ -320,54 +329,63 @@ OneDriveタブはフェーズ2が届くたびに`gridVC.items`を(既存イン�
 残したまま(通常ボリュームでの早期フィルタとして無害)、名前ベースのチェックを
 保険として重ねている。
 
-## 璃央フィルター(2026-11-09、v1.5)
+## 璃央の自動判定は廃止 — 手動仕分けに一本化(2026-12-04、v1.16)
 
-「息子(璃央)の写真とそれ以外を分けたい」という要望への対応。`Sources/RioMatcher.swift`
-(`build.sh`の`RIO_SRC`に追加済み)に`RioFilter`/`RioReferenceStore`/`RioFaceAnalyzer`/
-`RioCache`。Visionに顔の個人識別APIは無いため、**ユーザーが登録した参照顔の
-`VNGenerateImageFeaturePrintRequest`特徴量との距離**で近似している(顔認識専用ではなく
-汎用の画像類似度なので精度は限定的。成長・向き・照明差に弱く、登録枚数を増やすほど安定)。
+目的は「幼稚園からもらった写真のうち、璃央が写っているものだけ残し、それ以外は最終的に削除する」。
+2026-11-09〜12-03 に、登録した参照顔の `VNGenerateImageFeaturePrintRequest` 特徴量との距離で判定する
+自動判定を作った(`Sources/RioMatcher.swift`: 登録・範囲選択登録・登録写真の一覧・自動検索・3つの自動アルバム・
+璃央フィルターと閾値スライダー・範囲ズーム)。しかし実データで測ると、他の子との分離はほぼ不可能だった
+(AUC 0.61〜0.66。閾値 0.5 では璃央の写真の約86%が「写っていない」側に入る。範囲指定の参照だけ使っても改善しない)。
+汎用の画像特徴量は個人識別用ではないため。削除用途には使えないので、ユーザーの合意のうえで**丸ごと削除**した。
 
-- 登録: 表示メニュー「選択中の写真を璃央として登録」(右クリックの「璃央として登録」でも可)(選択写真ごとに最大の顔1つ)/
-  「璃央の登録をリセット」。参照は`~/Library/Application Support/MyGallery/rio-refs.dat`
-  (NSKeyedArchiver、個人データなのでリポジトリには入れない)。
-- 判定: フィルターポップオーバーの「璃央」(すべて/璃央/璃央以外)。写真内の全ての顔を
-  特徴量化し参照との**最小距離をキャッシュ**(`RioCache`、参照変更時に`reset()`)。
-  閾値(`PhotoFilter.rioThreshold`、既定0.5、スライダー0.2〜1.0)との比較だけなので、
-  スライダー調整は再解析なしで即時反映。**既定値0.5は実データ未検証の仮値** ―
-  実写真で調整が要る。
-- **範囲選択で登録(v1.7)**: 全体表示(ビューア)の静止画上でドラッグして璃央の顔を囲み、
-  「この範囲を璃央として登録」(または Return)で登録できる(複数人写った写真から正確に
-  1人を指定できる)。`ViewerOverlay`の`mouseDown/Dragged/Up`で選択枠を描き、表示座標→
-  画像ピクセル座標(アスペクトフィット領域`displayedImageRect()`基準、Y反転)に変換して
-  `RioFaceAnalyzer.regionPrint`へ渡す。範囲内で顔検出できれば最大の顔を通常登録と同じ
-  切り出し(25%余白)で使い、できなければ範囲そのものを特徴量化。重複キーは
-  `cacheKey#選択ピクセル矩形`。結果は`showToast`(infoLabel)で通知。ダブルクリックで閉じる
-  挙動はそのまま(ドラッグ開始はシングルクリックのみ)。
-- パイプライン: 人物 → 種類 → **璃央** → 画質ソートの順(`applyRioFilter`)。人物/種類と
-  同じく静止画・ローカル専用(動画は除外、OneDriveではno-op)。
+- 削除したもの: `RioMatcher.swift`(ファイルごと、`build.sh` の `RIO_SRC` も)、ビューアのドラッグ範囲選択、
+  右クリック/表示メニューの登録・一覧・リセット・自動検索、ツールバーの「璃央仕分け」ボタン、`PhotoFilter` の
+  `rioFilter`/`rioThreshold`/`manualFilter`、`PhotoCell.zoomRegionThumbs`。
+- `~/Library/Application Support/MyGallery/rio-refs.dat`・`rio-keys.json` は残っているが、もう読まれない。
+- **再び自動化するなら**、汎用特徴量ではなく顔認識専用のモデル(または Photos.app の「ピープル」)が必要。
+  同じ方式は戻さないこと。
+
+### 今の流れ(サイドバー上部「璃央の仕分け」)
+- 「仕分けを始める」→ `startRioSorting`。対象はグリッドに出ている未仕分けの静止画。グリッドに無ければ
+  (「璃央」アルバム表示中など)チェック中のフォルダの未仕分けすべて。
+- アルバム `SortAlbum`(`unlabeled`/`rio`/`other`)は `ManualLabelStore` のラベルだけで決まる。排他の
+  トグルボタンで、選ぶと `reloadGrid` がチェック中フォルダの静止画をラベルで絞り、その上に日付・人物フィルター
+  をかける。ボタンには枚数を出す(`updateAlbumCounts` → `setAlbumCounts`、`reloadGrid` のたびに再計算)。
+- 「「璃央以外」N 枚をゴミ箱へ…」→ `trashManualOthers`。確認時に未仕分けの残り枚数も知らせる。
+- ラベル変更・仕分け終了・ゴミ箱後は、必ず `reloadGrid()` を呼んで枚数とアルバムを更新する。
+
+## フィルターをサイドバーへ移動(2026-12-04、v1.13)
+- ツールバーのフィルターボタン + ポップオーバー(`FilterPopoverViewController`)を廃止し、
+  `FilterPanelViewController` を `SidebarViewController` の子として常時表示する。
+- サイドバーは最小 170pt と狭いため、「固定幅ラベル + ポップアップ」の縦並び。カスタム日付のピッカーも縦に並べる。
+- 「フィルター」見出しで折りたためる(UserDefaults `filterPanelCollapsed`)。`setFilter` で外から有効にしたときは自動で開く。
+- 項目は日付・人物だけ(v1.15 で種類、v1.16 で璃央・仕分けを削除)。
+
+## 種類フィルター(イラスト/写真)を削除(2026-12-04、v1.15)
+- ユーザーの「種類のフィルタいらない」により、`IllustrationFilter`・`IllustrationCache`・`applyIllustrationFilter` ごと削除。頼まれない限り戻さないこと。
+- 絞り込みの流れ: (アルバム) → 日付 → 人物 → 画質ソート。
 
 ## 手動仕分けモード(2026-11-09、v1.8)
 
 「璃央が写っている写真と写っていない写真を手動でも分けたい。Tinderのように1枚ずつ表示して、
 右=璃央、左=璃央以外(削除候補)」という要望。`Sources/SortMode.swift`(`build.sh`の`SORT_SRC`):
-`ManualLabel`/`ManualFilter`/`ManualLabelStore`/`SortOverlay`。自動判定(`RioMatcher.swift`)とは
-**独立**(互いに影響しない)。
+`ManualLabel`/`ManualLabelStore`/`SortOverlay`。v1.16 から璃央の判定はこれだけ。
 
-- 起動: 表示メニュー「璃央の仕分けを始める」。**現在グリッドに出ている未仕分けの静止画**が
-  対象なので、先にフィルター(日付・人物あり等)で絞ってから始められる。
+- 起動: サイドバーの「仕分けを始める」/ 表示メニュー「璃央の仕分けを始める」/ 右クリック「ここから〜」。
+- 表示順はランダム(2026-12-03): `startRioSorting`で`items.shuffled()`してから`SortOverlay`に渡す。
+  グリッドの並び順に依存させない(撮影順に続けて仕分けると偏るため)。`SortOverlay`側は
+  渡された配列の順番をそのまま使うので、順序を変えたいときは呼び出し側で操作する。
 - 操作: → 璃央 / ← 璃央以外 / ↓・Space スキップ / ↑・⌫・⌘Z 元に戻す / Esc 終了。
   下のボタン、画像の左右ドラッグ(120pt以上)でも可。次の2枚を先読みする。
 - 結果は`~/Library/Application Support/MyGallery/rio-labels.json`(パス→rio/other)。
   **キーはファイルパス**なので、写真を移動・改名すると仕分けは失われる。
-- **左に仕分けてもその場では削除しない**。表示メニュー「「璃央以外」に仕分けた写真を
-  ゴミ箱へ…」で、チェック中のフォルダ内の対象を件数確認の上ゴミ箱へ(復元可)。
+- **左に仕分けてもその場では削除しない**。サイドバー/表示メニューの「「璃央以外」をゴミ箱へ…」で、
+  チェック中のフォルダ内の対象を件数確認の上ゴミ箱へ(復元可)。
 - 後からの修正: グリッドの右クリック「選択した写真を『璃央』/『璃央以外』に仕分ける」「仕分けを解除」
   (`applyManualLabel`)。仕分けモード中の直前の取り消しは ↑/⌫/⌘Z。
-- フィルターポップオーバーの「仕分け(手動)」(すべて/璃央/璃央以外/未仕分け)で絞り込み。
-  `applyFilter`で日付の直後に同期で適用(静止画のみ、動画は除外)。
+- 絞り込みはサイドバーの「未仕分け / 璃央 / 璃央以外」アルバムで行う(v1.16、フィルターの「仕分け」は廃止)。
 
 ## その他の既存アーキテクチャ
 
-回転・重複検出・人物/種類フィルター・画質順ソートの詳しい実装は
+回転・重複検出・人物フィルター・画質順ソートの詳しい実装は
 [README.md](README.md)の「How it works」を参照(このCLAUDE.mdでは重複させない)。

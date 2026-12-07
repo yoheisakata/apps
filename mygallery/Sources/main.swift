@@ -524,7 +524,8 @@ final class FillImageView: NSView {
 final class PhotoCell: NSCollectionViewItem {
     static let reuseID = NSUserInterfaceItemIdentifier("PhotoCell")
 
-    private let fill = FillImageView(gravity: .resizeAspectFill)
+    // グリッドのサムネイルは縦横比を保つ(正方形に切り抜かない)。余白は背景色で埋まる。
+    private let fill = FillImageView(gravity: .resizeAspect)
     private let sizeLabel = NSTextField(labelWithString: "")
     /// 月日バッジ(2026-09-07、ファイルサイズ表示トグル追加に合わせて左上へ移動 ―
     /// 「ファイルサイズと重ならないように」というユーザー要望への対応。ファイル
@@ -1000,7 +1001,7 @@ final class GridViewController: NSViewController, NSCollectionViewDataSource, NS
     /// 推測)。原因の完全な特定はできていないが、`reloadData()`に加えて**現在画面に
     /// 見えているセルを直接歩いて明示的に`configure`し直す**ことで、この経路に
     /// 依存せず確実にバッジ状態を反映させる。
-    private func refreshVisibleBadges() {
+    func refreshVisibleBadges() {
         for case let cell as PhotoCell in collectionView.visibleItems() {
             guard let indexPath = collectionView.indexPath(for: cell),
                   indexPath.section < groups.count, indexPath.item < groups[indexPath.section].items.count
@@ -1228,6 +1229,33 @@ private final class SidebarCellView: NSTableCellView {
     var checkbox: SidebarCheckbox!
 }
 
+/// 璃央の仕分けアルバム(サイドバー)。手動仕分け(`ManualLabelStore`)の結果だけで決まる。
+/// 2026-12-04 に自動判定(特徴量の類似度)を廃止し、手動仕分けに一本化した。
+enum SortAlbum: CaseIterable {
+    case unlabeled, rio, other
+    var title: String {
+        switch self {
+        case .unlabeled: return "未仕分け"
+        case .rio: return "璃央"
+        case .other: return "璃央以外"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .unlabeled: return "questionmark.circle"
+        case .rio: return "person.crop.circle.badge.checkmark"
+        case .other: return "person.crop.circle.badge.xmark"
+        }
+    }
+    func matches(_ label: ManualLabel?) -> Bool {
+        switch self {
+        case .unlabeled: return label == nil
+        case .rio: return label == .rio
+        case .other: return label == .other
+        }
+    }
+}
+
 final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate {
     let outline = NSOutlineView()
     /// チェック状態(=表示に含めるフォルダ)が変わるたびに呼ばれる。
@@ -1238,11 +1266,107 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     private(set) var checkedPaths: Set<String> = []
     private let cellID = NSUserInterfaceItemIdentifier("SidebarCell")
 
+    /// 仕分けアルバムの切り替え。選択中のアルバム(なければ nil = 通常のフォルダ表示)を通知する。
+    var onAlbumChanged: ((SortAlbum?) -> Void)?
+    /// 「仕分けを始める」「璃央以外をゴミ箱へ…」ボタン。
+    var onStartSorting: (() -> Void)?
+    var onTrashOther: (() -> Void)?
+    private(set) var album: SortAlbum?
+    private var albumButtons: [SortAlbum: NSButton] = [:]
+    private let trashButton = NSButton(title: "「璃央以外」をゴミ箱へ…", target: nil, action: nil)
+    /// フィルター(2026-12-04、ツールバーのポップオーバーからサイドバーへ移動)。
+    let filterPanel = FilterPanelViewController()
+    /// サムネイルの月日・ファイルサイズ表示(2026-12-04、ツールバーのトグルボタンから移動)。
+    /// target/action と状態の同期は `MainWindowController` 側(`showDateBadge`/`showSizeBadge` の didSet)。
+    let dateBadgeCheck = NSButton(checkboxWithTitle: "月日を表示", target: nil, action: nil)
+    let sizeBadgeCheck = NSButton(checkboxWithTitle: "ファイルサイズを表示", target: nil, action: nil)
+
     override func loadView() {
+        let container = NSView()
+        let albumStack = NSStackView()
+        albumStack.orientation = .vertical
+        albumStack.alignment = .leading
+        albumStack.spacing = 4
+        albumStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(albumStack)
+
+        let header = NSTextField(labelWithString: "璃央の仕分け")
+        header.font = .boldSystemFont(ofSize: 11)
+        header.textColor = .secondaryLabelColor
+        albumStack.addArrangedSubview(header)
+        let startButton = NSButton(title: "仕分けを始める(→璃央 / ←璃央以外)", target: self, action: #selector(startTapped))
+        startButton.bezelStyle = .rounded
+        startButton.keyEquivalent = ""
+        startButton.bezelColor = .controlAccentColor
+        startButton.image = NSImage(systemSymbolName: "rectangle.stack.badge.person.crop", accessibilityDescription: nil)
+        startButton.imagePosition = .imageLeading
+        startButton.lineBreakMode = .byTruncatingTail
+        albumStack.addArrangedSubview(startButton)
+        startButton.trailingAnchor.constraint(equalTo: albumStack.trailingAnchor).isActive = true
+
+        for (i, kind) in SortAlbum.allCases.enumerated() {
+            let b = NSButton(title: kind.title, target: self, action: #selector(albumTapped(_:)))
+            b.setButtonType(.pushOnPushOff)
+            b.bezelStyle = .rounded
+            b.image = NSImage(systemSymbolName: kind.symbol, accessibilityDescription: nil)
+            b.imagePosition = .imageLeading
+            b.tag = i
+            b.translatesAutoresizingMaskIntoConstraints = false
+            b.alignment = .left
+            albumButtons[kind] = b
+            albumStack.addArrangedSubview(b)
+            b.trailingAnchor.constraint(equalTo: albumStack.trailingAnchor).isActive = true
+        }
+        trashButton.target = self
+        trashButton.action = #selector(trashTapped)
+        trashButton.bezelStyle = .rounded
+        trashButton.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+        trashButton.imagePosition = .imageLeading
+        trashButton.contentTintColor = .systemRed
+        trashButton.lineBreakMode = .byTruncatingTail
+        albumStack.addArrangedSubview(trashButton)
+        trashButton.trailingAnchor.constraint(equalTo: albumStack.trailingAnchor).isActive = true
+        albumStack.setCustomSpacing(8, after: header)
+        albumStack.setCustomSpacing(8, after: startButton)
+        if let last = albumButtons[.other] { albumStack.setCustomSpacing(8, after: last) }
+
+        for c in [dateBadgeCheck, sizeBadgeCheck] {
+            c.controlSize = .small
+            c.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        }
+        let badgeStack = NSStackView(views: [dateBadgeCheck, sizeBadgeCheck])
+        badgeStack.orientation = .vertical
+        badgeStack.alignment = .leading
+        badgeStack.spacing = 4
+        badgeStack.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(badgeStack)
+
+        addChild(filterPanel)
+        let filterView = filterPanel.view
+        filterView.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(filterView)
+
         let scroll = NSScrollView()
-        scroll.frame = NSRect(x: 0, y: 0, width: 220, height: 600)
+        scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
+        container.addSubview(scroll)
+        NSLayoutConstraint.activate([
+            albumStack.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
+            albumStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            albumStack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            badgeStack.topAnchor.constraint(equalTo: albumStack.bottomAnchor, constant: 10),
+            badgeStack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 10),
+            badgeStack.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -8),
+            filterView.topAnchor.constraint(equalTo: badgeStack.bottomAnchor, constant: 10),
+            filterView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 8),
+            filterView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+            scroll.topAnchor.constraint(equalTo: filterView.bottomAnchor, constant: 8),
+            scroll.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+        ])
+        view = container
 
         let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("folders"))
         col.isEditable = false
@@ -1258,7 +1382,31 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
         outline.autoresizesOutlineColumn = true
 
         scroll.documentView = outline
-        view = scroll
+    }
+
+    @objc private func startTapped() { onStartSorting?() }
+    @objc private func trashTapped() { onTrashOther?() }
+
+    /// チェック中のフォルダの静止画の、仕分け別の枚数をボタンに出す。
+    func setAlbumCounts(_ counts: [SortAlbum: Int]) {
+        for (k, b) in albumButtons { b.title = "\(k.title)  \(counts[k] ?? 0) 枚" }
+        let other = counts[.other] ?? 0
+        trashButton.title = other > 0 ? "「璃央以外」\(other) 枚をゴミ箱へ…" : "「璃央以外」をゴミ箱へ…"
+        trashButton.isEnabled = other > 0
+    }
+
+    /// アルバムの選択を外から変える(通知はしない)。
+    func selectAlbum(_ kind: SortAlbum?) {
+        album = kind
+        for (k, b) in albumButtons { b.state = k == kind ? .on : .off }
+    }
+
+    /// 3つのアルバムは排他的(1つ選ぶと他は外れる。同じものを再度押すと解除)。
+    @objc private func albumTapped(_ sender: NSButton) {
+        let kind = SortAlbum.allCases[sender.tag]
+        album = sender.state == .on ? kind : nil
+        for (k, b) in albumButtons where k != kind { b.state = .off }
+        onAlbumChanged?(album)
     }
 
     /// カラム幅をサイドバーの実サイズへ追従させる ― `GallerySettings.swift`の
@@ -1411,16 +1559,7 @@ final class ViewerOverlay: NSView {
     /// スライドショー側は一時停止状態やタイマーも絡むため、単純な「次へ進む」だけの
     /// 通常視聴とは呼び出し元の扱いが異なる)。
     var onAutoAdvance: (() -> Void)?
-    /// 写真上でドラッグ選択した範囲を「璃央」として登録する(特徴量, 重複判定キー)。
-    var onRegisterRio: ((VNFeaturePrintObservation, String) -> Void)?
-
-    // 範囲選択(璃央登録)。ビューア座標(左下原点)。静止画のみ。
-    private let selectionBox = NSView()
-    private let registerButton = NSButton(title: "この範囲を璃央として登録", target: nil, action: nil)
-    private var dragStart: NSPoint?
-    private var selectionRect: NSRect?
     private var baseInfo = ""
-    private var currentPhotoKey = ""
 
     private let imageView = FillImageView(gravity: .resizeAspect)
     private let playerView: AVPlayerView = {
@@ -1465,19 +1604,6 @@ final class ViewerOverlay: NSView {
         infoLabel.translatesAutoresizingMaskIntoConstraints = false
         addSubview(infoLabel)
 
-        selectionBox.wantsLayer = true
-        selectionBox.layer?.borderColor = NSColor.systemYellow.cgColor
-        selectionBox.layer?.borderWidth = 2
-        selectionBox.layer?.backgroundColor = NSColor.systemYellow.withAlphaComponent(0.12).cgColor
-        selectionBox.isHidden = true
-        addSubview(selectionBox)
-        registerButton.bezelStyle = .rounded
-        registerButton.target = self
-        registerButton.action = #selector(registerSelection)
-        registerButton.keyEquivalent = ""
-        registerButton.isHidden = true
-        addSubview(registerButton)
-
         NSLayoutConstraint.activate([
             imageView.leadingAnchor.constraint(equalTo: leadingAnchor),
             imageView.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -1513,10 +1639,7 @@ final class ViewerOverlay: NSView {
         if photo.isVideo, let date = FilenameDateParser.date(from: photo.name) {
             info = "  \(photo.name) — \(index + 1) / \(total) — \(Self.dateFormatter.string(from: date))  "
         }
-        if !photo.isVideo { info += "— ドラッグで璃央を範囲選択  " }
         baseInfo = info
-        currentPhotoKey = photo.cacheKey
-        clearSelection()
         infoLabel.stringValue = info
         playerView.player?.pause()
         if let observer = videoEndObserver {
@@ -1642,10 +1765,8 @@ final class ViewerOverlay: NSView {
 
     override func keyDown(with event: NSEvent) {
         switch event.keyCode {
-        case 53:   // Esc — 範囲選択中はまず選択を解除
-            if selectionRect != nil { clearSelection() } else { onClose?() }
-        case 36 where selectionRect != nil:   // Return — 選択範囲を登録
-            registerSelection()
+        case 53:   // Esc
+            onClose?()
         case 49:   // Space — スライドショー中は一時停止/再開、通常時は動画は誤操作で
                    // 閉じないよう無視(再生/一時停止はプレイヤーのコントロールで)。
             if slideshowMode {
@@ -1663,75 +1784,7 @@ final class ViewerOverlay: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.clickCount == 2 { onClose?(); return }
-        clearSelection()
-        guard !currentIsVideo, let disp = displayedImageRect() else { return }
-        let p = convert(event.locationInWindow, from: nil)
-        if disp.contains(p) { dragStart = p }
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start = dragStart, let disp = displayedImageRect() else { return }
-        var p = convert(event.locationInWindow, from: nil)
-        p.x = min(max(p.x, disp.minX), disp.maxX)
-        p.y = min(max(p.y, disp.minY), disp.maxY)
-        let r = NSRect(x: min(start.x, p.x), y: min(start.y, p.y),
-                       width: abs(start.x - p.x), height: abs(start.y - p.y))
-        selectionBox.frame = r
-        selectionBox.isHidden = false
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        defer { dragStart = nil }
-        guard dragStart != nil, !selectionBox.isHidden else { return }
-        let r = selectionBox.frame
-        guard r.width >= 16, r.height >= 16 else { clearSelection(); return }
-        selectionRect = r
-        registerButton.sizeToFit()
-        var origin = NSPoint(x: r.midX - registerButton.frame.width / 2, y: r.minY - registerButton.frame.height - 8)
-        if origin.y < 8 { origin.y = r.maxY + 8 }
-        origin.x = min(max(origin.x, 8), bounds.width - registerButton.frame.width - 8)
-        registerButton.setFrameOrigin(origin)
-        registerButton.isHidden = false
-    }
-
-    private func clearSelection() {
-        dragStart = nil
-        selectionRect = nil
-        selectionBox.isHidden = true
-        registerButton.isHidden = true
-    }
-
-    /// 画像がアスペクトフィットで実際に描画されている領域(ビューア座標)。
-    private func displayedImageRect() -> NSRect? {
-        guard let img = imageView.image, img.size.width > 0, img.size.height > 0 else { return nil }
-        let b = bounds
-        let sc = min(b.width / img.size.width, b.height / img.size.height)
-        let w = img.size.width * sc, h = img.size.height * sc
-        return NSRect(x: (b.width - w) / 2, y: (b.height - h) / 2, width: w, height: h)
-    }
-
-    @objc private func registerSelection() {
-        guard let r = selectionRect, let disp = displayedImageRect(), let img = imageView.image,
-              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        let W = CGFloat(cg.width), H = CGFloat(cg.height)
-        let px = CGRect(x: (r.minX - disp.minX) / disp.width * W,
-                        y: (disp.maxY - r.maxY) / disp.height * H,
-                        width: r.width / disp.width * W,
-                        height: r.height / disp.height * H)
-        let key = "\(currentPhotoKey)#\(Int(px.minX)),\(Int(px.minY)),\(Int(px.width)),\(Int(px.height))"
-        clearSelection()
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let fp = RioFaceAnalyzer.regionPrint(cg: cg, pixelRect: px)
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                if let fp = fp {
-                    self.onRegisterRio?(fp, key)
-                } else {
-                    self.showToast("この範囲から特徴を取得できませんでした")
-                }
-            }
-        }
+        if event.clickCount == 2 { onClose?() }
     }
 
     /// infoLabelに一時メッセージを出し、2秒後に元の表示へ戻す。
@@ -2855,20 +2908,10 @@ enum PersonFilter: Int {
     case all = 0, hasPerson, noPerson
 }
 
-enum IllustrationFilter: Int {
-    case all = 0, illustrationOnly, photoOnly
-}
-
 struct PhotoFilter {
     var dateRange: DateRangeFilter = .all
     var personFilter: PersonFilter = .all
-    var illustrationFilter: IllustrationFilter = .all
-    var rioFilter: RioFilter = .all
-    /// 手動仕分け(`SortMode.swift`)による絞り込み。
-    var manualFilter: ManualFilter = .all
-    /// 璃央判定の距離閾値(大きいほどゆるい)。`RioMatcher.swift`参照。
-    var rioThreshold: Float = 0.5
-    var isActive: Bool { dateRange != .all || personFilter != .all || illustrationFilter != .all || rioFilter != .all || manualFilter != .all }
+    var isActive: Bool { dateRange != .all || personFilter != .all }
 }
 
 /// Vision の顔検出結果を (パス, mtime) キーでキャッシュする。ファイルが変われば
@@ -2966,130 +3009,8 @@ final class FaceCache {
     }
 }
 
-/// イラスト判定結果を (パス, mtime) キーでキャッシュする(`FaceCache`と同じパターン。
-/// セッション内メモリのみ、ディスク永続化はしない)。判定は2段階:
-/// ① EXIFにカメラのMake/Model/レンズ情報が一切無ければ「非写真」候補とする(実際のカメラ
-/// 写真はここでほぼ弾かれるので、大半のファイルは高価なVision分類を通らずに済む)。
-/// ② 候補だけ Vision の汎用画像分類(`VNClassifyImageRequest`)にかけ、上位の分類ラベルに
-/// イラスト/漫画/絵らしいものが含まれていれば「イラスト」と判定する。Visionにはこの
-/// 用途専用の分類器は無い(README参照)ため、①のEXIFヒューリスティックと組み合わせることで
-/// 実写真の誤検出(②単体のブレ)を抑えている。
-final class IllustrationCache {
-    private var results: [String: Bool] = [:]
-    private let lock = NSLock()
-    private var cancelFlag = CancelFlag()
-
-    func result(for item: PhotoItem) -> Bool? {
-        lock.lock(); defer { lock.unlock() }
-        return results[key(for: item)]
-    }
-
-    /// まだ未判定の写真だけを判定し、キャッシュに書き込む(`FaceCache.analyze`と同じ
-    /// OperationQueueベースの並列化・キャンセル方式。理由もFaceCacheと同様: Visionの
-    /// 内部直列化とGCDワーカースレッド枯渇を避けるため)。
-    func analyze(_ items: [PhotoItem],
-                progress: @escaping (Int, Int) -> Void,
-                completion: @escaping () -> Void) {
-        let total = items.count
-        guard total > 0 else { completion(); return }
-        cancelFlag.cancel()
-        let flag = CancelFlag()
-        cancelFlag = flag
-
-        DispatchQueue.global(qos: .userInitiated).async {
-            let queue = OperationQueue()
-            queue.maxConcurrentOperationCount = max(1, ProcessInfo.processInfo.activeProcessorCount / 2)
-            queue.qualityOfService = .userInitiated
-
-            let lock = NSLock()
-            var done = 0
-            for item in items {
-                queue.addOperation {
-                    if flag.isCancelled { return }
-                    let isIllust = Self.classify(url: item.url)
-                    self.store(isIllust, for: item)
-                    lock.lock()
-                    done += 1
-                    let d = done
-                    lock.unlock()
-                    if !flag.isCancelled, d == total || d % 10 == 0 {
-                        DispatchQueue.main.async { progress(d, total) }
-                    }
-                }
-            }
-            queue.waitUntilAllOperationsAreFinished()
-            if !flag.isCancelled {
-                DispatchQueue.main.async { completion() }
-            }
-        }
-    }
-
-    /// フィルター変更やアプリ終了時に、実行中/待機中の判定を打ち切る。
-    func cancelCurrent() {
-        cancelFlag.cancel()
-    }
-
-    private func store(_ isIllust: Bool, for item: PhotoItem) {
-        lock.lock(); results[key(for: item)] = isIllust; lock.unlock()
-    }
-
-    private func key(for item: PhotoItem) -> String {
-        "\(item.url.path)|\(item.mtime.timeIntervalSince1970)"
-    }
-
-    private static func classify(url: URL) -> Bool {
-        guard !hasCameraMetadata(url: url) else { return false }
-        return classifiedAsIllustration(url: url)
-    }
-
-    /// TIFF(Make/Model)・EXIF(LensModel)のいずれかにカメラ由来の値が入っていれば
-    /// 実カメラで撮影された写真とみなす。スクリーンショットやダウンロード画像・
-    /// 生成画像はこれらが空になることが多く、イラスト判定の一次フィルターとして使える。
-    private static func hasCameraMetadata(url: URL) -> Bool {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
-        else { return false }
-        let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
-        let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
-        let make = tiff?[kCGImagePropertyTIFFMake] as? String
-        let model = tiff?[kCGImagePropertyTIFFModel] as? String
-        let lens = exif?[kCGImagePropertyExifLensModel] as? String
-        return !(make ?? "").isEmpty || !(model ?? "").isEmpty || !(lens ?? "").isEmpty
-    }
-
-    private static let illustrationKeywords = [
-        "illustration", "cartoon", "anime", "comic", "drawing", "sketch",
-        "clip art", "clipart", "painting", "digital art", "artwork", "graphic",
-        "line art", "animated", "vector",
-    ]
-
-    /// 縮小画像を Vision の汎用画像分類にかけ、上位の分類ラベルにイラスト系キーワードが
-    /// 含まれるか調べる(専用分類器ではないため確信度がある程度高いものだけを見る)。
-    private static func classifiedAsIllustration(url: URL) -> Bool {
-        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return false }
-        let opts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: 800,
-        ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return false }
-        let request = VNClassifyImageRequest()
-        let handler = VNImageRequestHandler(cgImage: cg, options: [:])
-        try? handler.perform([request])
-        guard let results = request.results else { return false }
-        for obs in results.prefix(15) where obs.confidence > 0.3 {
-            let id = obs.identifier.lowercased()
-            if illustrationKeywords.contains(where: { id.contains($0) }) {
-                return true
-            }
-        }
-        return false
-    }
-}
-
 /// 画質(ブレ・ピンボケ)のスコアを (パス, mtime) キーでキャッシュする
-/// (`FaceCache`/`IllustrationCache`と同じキャッシュ方式)。スコアは「Laplacian分散」
+/// (`FaceCache`と同じキャッシュ方式)。スコアは「Laplacian分散」
 /// という無参照ブレ指標: グレースケール化した画像に離散ラプラシアン(隣接4画素との差)を
 /// かけ、その応答の分散を取る。ピントが合ったくっきりした輪郭が多いほど分散が大きくなり、
 /// ブレた画像は輪郭がなだらかになって分散が小さくなる。絶対的な閾値は無く、同じライブラリ内
@@ -3246,241 +3167,175 @@ final class SortPopoverViewController: NSViewController {
     }
 }
 
-/// ツールバーの「フィルター」ボタンから開くポップオーバーの中身。
-/// 日付範囲(すべて/今日/今週/今月/カスタム)と人物あり/なしを切り替えられる。
-final class FilterPopoverViewController: NSViewController {
+/// 左サイドバーに常時表示するフィルター(2026-12-04、以前はツールバーのポップオーバー)。
+/// サイドバーは最小 170pt と狭いので、横に長いセグメントではなく「ラベル + ポップアップ」の
+/// 縦並びにしている。見出しをクリックすると折りたたみ(状態は UserDefaults に保存)。
+final class FilterPanelViewController: NSViewController {
     var onChange: ((PhotoFilter) -> Void)?
     private(set) var filter = PhotoFilter()
 
-    private let dateControl = NSSegmentedControl()
+    private let dateControl = NSPopUpButton()
     private let fromPicker = NSDatePicker()
     private let toPicker = NSDatePicker()
     private let customStack = NSStackView()
-    private let personControl = NSSegmentedControl()
-    private let illustrationControl = NSSegmentedControl()
-    private let rioLabel = NSTextField(labelWithString: "璃央")
-    private let rioControl = NSSegmentedControl()
-    private let rioSlider = NSSlider(value: 0.5, minValue: 0.2, maxValue: 1.0, target: nil, action: nil)
-    private let rioHint = NSTextField(labelWithString: "判定のゆるさ: 左=厳しい / 右=ゆるい")
-    private let manualLabel = NSTextField(labelWithString: "仕分け(手動)")
-    private let manualControl = NSSegmentedControl()
-    private let statusLabel = NSTextField(labelWithString: "")
-
-    override func viewWillAppear() {
-        super.viewWillAppear()
-        rioLabel.stringValue = "璃央(登録 \(RioReferenceStore.shared.count) 枚)"
-        let c = ManualLabelStore.shared.counts
-        manualLabel.stringValue = "仕分け(手動) 璃央 \(c.rio) / 璃央以外 \(c.other)"
-    }
+    private let personControl = NSPopUpButton()
+    private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let headerButton = NSButton()
+    private let body = NSStackView()
+    private static let collapsedKey = "filterPanelCollapsed"
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 280))
+        let root = NSStackView()
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 6
 
-        let dateLabel = NSTextField(labelWithString: "日付")
-        dateLabel.font = .boldSystemFont(ofSize: 11)
+        headerButton.bezelStyle = .disclosure
+        headerButton.setButtonType(.onOff)
+        headerButton.title = ""
+        headerButton.target = self
+        headerButton.action = #selector(headerTapped)
+        let headerLabel = NSTextField(labelWithString: "フィルター")
+        headerLabel.font = .boldSystemFont(ofSize: 11)
+        headerLabel.textColor = .secondaryLabelColor
+        let click = NSClickGestureRecognizer(target: self, action: #selector(headerLabelClicked))
+        headerLabel.addGestureRecognizer(click)
+        let header = NSStackView(views: [headerButton, headerLabel])
+        header.spacing = 2
+        root.addArrangedSubview(header)
 
-        dateControl.segmentStyle = .automatic
-        dateControl.segmentCount = 5
-        for (i, l) in ["すべて", "今日", "今週", "今月", "カスタム"].enumerated() {
-            dateControl.setLabel(l, forSegment: i)
-            dateControl.setWidth(56, forSegment: i)
+        body.orientation = .vertical
+        body.alignment = .leading
+        body.spacing = 6
+        root.addArrangedSubview(body)
+        body.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+
+        func setup(_ pop: NSPopUpButton, _ items: [String], _ action: Selector) {
+            pop.addItems(withTitles: items)
+            pop.controlSize = .small
+            pop.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            pop.target = self
+            pop.action = action
         }
-        dateControl.selectedSegment = 0
-        dateControl.target = self
-        dateControl.action = #selector(dateControlChanged)
+        setup(dateControl, ["すべて", "今日", "今週", "今月", "カスタム"], #selector(dateControlChanged))
+        setup(personControl, ["すべて", "人物あり", "人物なし"], #selector(personControlChanged))
 
         let now = Date()
-        fromPicker.datePickerStyle = .textFieldAndStepper
-        fromPicker.datePickerElements = .yearMonthDay
-        fromPicker.dateValue = Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now
-        fromPicker.target = self
-        fromPicker.action = #selector(customDateChanged)
-
-        toPicker.datePickerStyle = .textFieldAndStepper
-        toPicker.datePickerElements = .yearMonthDay
-        toPicker.dateValue = now
-        toPicker.target = self
-        toPicker.action = #selector(customDateChanged)
-
-        let fromLabel = NSTextField(labelWithString: "〜")
-
-        customStack.orientation = .horizontal
-        customStack.spacing = 4
+        for (picker, date) in [(fromPicker, Calendar.current.date(byAdding: .day, value: -7, to: now) ?? now), (toPicker, now)] {
+            picker.datePickerStyle = .textFieldAndStepper
+            picker.datePickerElements = .yearMonthDay
+            picker.controlSize = .small
+            picker.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            picker.dateValue = date
+            picker.target = self
+            picker.action = #selector(customDateChanged)
+        }
+        customStack.orientation = .vertical
+        customStack.alignment = .leading
+        customStack.spacing = 2
         customStack.addArrangedSubview(fromPicker)
-        customStack.addArrangedSubview(fromLabel)
+        customStack.addArrangedSubview(NSTextField(labelWithString: "〜"))
         customStack.addArrangedSubview(toPicker)
         customStack.isHidden = true
 
-        let personLabel = NSTextField(labelWithString: "人物")
-        personLabel.font = .boldSystemFont(ofSize: 11)
 
-        personControl.segmentStyle = .automatic
-        personControl.segmentCount = 3
-        for (i, l) in ["すべて", "人物あり", "人物なし"].enumerated() {
-            personControl.setLabel(l, forSegment: i)
-            personControl.setWidth(72, forSegment: i)
+        for l in [statusLabel] {
+            l.font = .systemFont(ofSize: 10)
+            l.textColor = .secondaryLabelColor
         }
-        personControl.selectedSegment = 0
-        personControl.target = self
-        personControl.action = #selector(personControlChanged)
-
-        let illustLabel = NSTextField(labelWithString: "種類")
-        illustLabel.font = .boldSystemFont(ofSize: 11)
-
-        illustrationControl.segmentStyle = .automatic
-        illustrationControl.segmentCount = 3
-        for (i, l) in ["すべて", "イラストのみ", "写真のみ"].enumerated() {
-            illustrationControl.setLabel(l, forSegment: i)
-            illustrationControl.setWidth(72, forSegment: i)
-        }
-        illustrationControl.selectedSegment = 0
-        illustrationControl.target = self
-        illustrationControl.action = #selector(illustrationControlChanged)
-
-        rioLabel.font = .boldSystemFont(ofSize: 11)
-        rioControl.segmentStyle = .automatic
-        rioControl.segmentCount = 3
-        for (i, l) in ["すべて", "璃央", "璃央以外"].enumerated() {
-            rioControl.setLabel(l, forSegment: i)
-            rioControl.setWidth(72, forSegment: i)
-        }
-        rioControl.selectedSegment = 0
-        rioControl.target = self
-        rioControl.action = #selector(rioControlChanged)
-        rioSlider.isContinuous = false
-        rioSlider.floatValue = filter.rioThreshold
-        rioSlider.target = self
-        rioSlider.action = #selector(rioSliderChanged)
-        rioHint.font = .systemFont(ofSize: 10)
-        rioHint.textColor = .secondaryLabelColor
-
-        manualLabel.font = .boldSystemFont(ofSize: 11)
-        manualControl.segmentStyle = .automatic
-        manualControl.segmentCount = 4
-        for (i, l) in ["すべて", "璃央", "璃央以外", "未仕分け"].enumerated() {
-            manualControl.setLabel(l, forSegment: i)
-            manualControl.setWidth(54, forSegment: i)
-        }
-        manualControl.selectedSegment = 0
-        manualControl.target = self
-        manualControl.action = #selector(manualControlChanged)
-
-        statusLabel.font = .systemFont(ofSize: 10)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.lineBreakMode = .byTruncatingTail
 
         let resetButton = NSButton(title: "フィルターを解除", target: self, action: #selector(resetTapped))
         resetButton.bezelStyle = .rounded
+        resetButton.controlSize = .small
+        resetButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
 
-        for v in [dateLabel, dateControl, customStack, personLabel, personControl,
-                  illustLabel, illustrationControl, rioLabel, rioControl, rioSlider, rioHint, manualLabel, manualControl, statusLabel, resetButton] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(v)
+        // ラベル列の幅をそろえるため、行は「固定幅ラベル + 残り幅いっぱいのポップアップ」
+        func row(_ title: String, _ control: NSView) -> NSStackView {
+            let l = NSTextField(labelWithString: title)
+            l.font = .systemFont(ofSize: 11)
+            l.alignment = .right
+            l.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            let r = NSStackView(views: [l, control])
+            r.spacing = 6
+            control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            control.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            return r
         }
+        let rows: [NSView] = [
+            row("日付", dateControl), customStack,
+            row("人物", personControl),
+            statusLabel, resetButton,
+        ]
+        for v in rows {
+            body.addArrangedSubview(v)
+            if v !== resetButton && v !== customStack {
+                v.widthAnchor.constraint(equalTo: body.widthAnchor).isActive = true
+            }
+        }
+        customStack.leadingAnchor.constraint(equalTo: body.leadingAnchor, constant: 50).isActive = true
+        statusLabel.isHidden = true
 
-        NSLayoutConstraint.activate([
-            dateLabel.topAnchor.constraint(equalTo: root.topAnchor, constant: 14),
-            dateLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            dateControl.topAnchor.constraint(equalTo: dateLabel.bottomAnchor, constant: 6),
-            dateControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            customStack.topAnchor.constraint(equalTo: dateControl.bottomAnchor, constant: 8),
-            customStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            personLabel.topAnchor.constraint(equalTo: customStack.bottomAnchor, constant: 12),
-            personLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            personControl.topAnchor.constraint(equalTo: personLabel.bottomAnchor, constant: 6),
-            personControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            illustLabel.topAnchor.constraint(equalTo: personControl.bottomAnchor, constant: 12),
-            illustLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            illustrationControl.topAnchor.constraint(equalTo: illustLabel.bottomAnchor, constant: 6),
-            illustrationControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            rioLabel.topAnchor.constraint(equalTo: illustrationControl.bottomAnchor, constant: 12),
-            rioLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            rioControl.topAnchor.constraint(equalTo: rioLabel.bottomAnchor, constant: 6),
-            rioControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            rioSlider.topAnchor.constraint(equalTo: rioControl.bottomAnchor, constant: 8),
-            rioSlider.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            rioSlider.widthAnchor.constraint(equalToConstant: 216),
-            rioHint.topAnchor.constraint(equalTo: rioSlider.bottomAnchor, constant: 2),
-            rioHint.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            manualLabel.topAnchor.constraint(equalTo: rioHint.bottomAnchor, constant: 12),
-            manualLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            manualControl.topAnchor.constraint(equalTo: manualLabel.bottomAnchor, constant: 6),
-            manualControl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            statusLabel.topAnchor.constraint(equalTo: manualControl.bottomAnchor, constant: 10),
-            statusLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: root.trailingAnchor, constant: -14),
-            resetButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
-            resetButton.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 14),
-            resetButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -14),
-        ])
-
-        // 項目が増えて(璃央フィルター追加)初期フレームの高さ(280)を超えたため、下の方
-        // (璃央のスライダー・状態表示・「フィルターを解除」)がポップオーバーからはみ出して
-        // 操作できなくなっていた。実際に必要な高さへ合わせる。
-        root.layoutSubtreeIfNeeded()
-        root.setFrameSize(NSSize(width: 320, height: max(280, root.fittingSize.height)))
-        preferredContentSize = root.frame.size
-
+        let collapsed = UserDefaults.standard.bool(forKey: Self.collapsedKey)
+        headerButton.state = collapsed ? .off : .on
+        body.isHidden = collapsed
         view = root
     }
 
     func setStatus(_ text: String) {
         statusLabel.stringValue = text
+        statusLabel.isHidden = text.isEmpty
     }
 
+    /// 外部(自動検索の「グリッドに表示」など)でフィルターを変えたときに表示をそろえる。
+    func setFilter(_ f: PhotoFilter) {
+        filter = f
+        personControl.selectItem(at: f.personFilter.rawValue)
+        switch f.dateRange {
+        case .all: dateControl.selectItem(at: 0)
+        case .today: dateControl.selectItem(at: 1)
+        case .thisWeek: dateControl.selectItem(at: 2)
+        case .thisMonth: dateControl.selectItem(at: 3)
+        case .custom: dateControl.selectItem(at: 4)
+        }
+        customStack.isHidden = dateControl.indexOfSelectedItem != 4
+        if f.isActive, body.isHidden { setCollapsed(false) }
+    }
+
+    private func setCollapsed(_ c: Bool) {
+        body.isHidden = c
+        headerButton.state = c ? .off : .on
+        UserDefaults.standard.set(c, forKey: Self.collapsedKey)
+    }
+
+    @objc private func headerTapped() { setCollapsed(headerButton.state == .off) }
+    @objc private func headerLabelClicked() { setCollapsed(!body.isHidden) }
+
     @objc private func dateControlChanged() {
-        switch dateControl.selectedSegment {
+        switch dateControl.indexOfSelectedItem {
         case 0: filter.dateRange = .all
         case 1: filter.dateRange = .today
         case 2: filter.dateRange = .thisWeek
         case 3: filter.dateRange = .thisMonth
         default: filter.dateRange = .custom(from: fromPicker.dateValue, to: toPicker.dateValue)
         }
-        customStack.isHidden = dateControl.selectedSegment != 4
+        customStack.isHidden = dateControl.indexOfSelectedItem != 4
         onChange?(filter)
     }
 
     @objc private func customDateChanged() {
-        guard dateControl.selectedSegment == 4 else { return }
+        guard dateControl.indexOfSelectedItem == 4 else { return }
         filter.dateRange = .custom(from: fromPicker.dateValue, to: toPicker.dateValue)
         onChange?(filter)
     }
 
     @objc private func personControlChanged() {
-        filter.personFilter = PersonFilter(rawValue: personControl.selectedSegment) ?? .all
+        filter.personFilter = PersonFilter(rawValue: personControl.indexOfSelectedItem) ?? .all
         onChange?(filter)
-    }
-
-    @objc private func illustrationControlChanged() {
-        filter.illustrationFilter = IllustrationFilter(rawValue: illustrationControl.selectedSegment) ?? .all
-        onChange?(filter)
-    }
-
-    @objc private func rioControlChanged() {
-        filter.rioFilter = RioFilter(rawValue: rioControl.selectedSegment) ?? .all
-        onChange?(filter)
-    }
-
-    @objc private func manualControlChanged() {
-        filter.manualFilter = ManualFilter(rawValue: manualControl.selectedSegment) ?? .all
-        onChange?(filter)
-    }
-
-    @objc private func rioSliderChanged() {
-        filter.rioThreshold = rioSlider.floatValue
-        if filter.rioFilter != .all { onChange?(filter) }
     }
 
     @objc private func resetTapped() {
-        filter = PhotoFilter()
-        rioControl.selectedSegment = 0
-        manualControl.selectedSegment = 0
-        rioSlider.floatValue = filter.rioThreshold
-        dateControl.selectedSegment = 0
-        personControl.selectedSegment = 0
-        illustrationControl.selectedSegment = 0
-        customStack.isHidden = true
-        statusLabel.stringValue = ""
+        setFilter(PhotoFilter())
+        setStatus("")
         onChange?(filter)
     }
 }
@@ -3677,30 +3532,23 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private var currentBaseCount = 0
     private var filterGeneration = 0
     private let faceCache = FaceCache()
-    private let illustrationCache = IllustrationCache()
-    private let rioCache = RioCache()
+    /// サイドバーの仕分けアルバムの選択(nil = 通常のフォルダ表示)。
+    private var album: SortAlbum?
     private let qualityCache = QualityCache()
-    private var filterPopover: NSPopover?
 
-    /// アプリ終了時に呼ばれ、実行中の顔検出・イラスト判定・画質解析をすぐ打ち切って終了処理をブロックしないようにする。
+    /// アプリ終了時に呼ばれ、実行中の顔検出・画質解析をすぐ打ち切って終了処理をブロックしないようにする。
     func cancelBackgroundWork() {
         faceCache.cancelCurrent()
-        illustrationCache.cancelCurrent()
-        rioCache.cancelCurrent()
         qualityCache.cancelCurrent()
     }
-    private var filterPopoverVC: FilterPopoverViewController?
+    private var filterPanel: FilterPanelViewController { sidebarVC.filterPanel }
     private var sortPopover: NSPopover?
     private var sortPopoverVC: SortPopoverViewController?
 
     private static let thumbSliderItemID = NSToolbarItem.Identifier("thumbSize")
     private static let sortItemID = NSToolbarItem.Identifier("sort")
-    private static let filterItemID = NSToolbarItem.Identifier("filter")
     private static let slideshowItemID = NSToolbarItem.Identifier("slideshow")
-    private static let rioSortItemID = NSToolbarItem.Identifier("rioSort")
     private static let reloadItemID = NSToolbarItem.Identifier("reload")
-    private static let dateBadgeItemID = NSToolbarItem.Identifier("dateBadge")
-    private static let sizeBadgeItemID = NSToolbarItem.Identifier("sizeBadge")
     private static let autoplayNextItemID = NSToolbarItem.Identifier("autoplayNext")
     /// 月日/サイズ/動画自動再生バッジ・トグルのボタン(押されている/いないでそれぞれの
     /// Boolを反映する`.pushOnPushOff`ボタン)。各Boolのdidsetから見た目を同期するために
@@ -3770,6 +3618,24 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         store.onScanFinished = { [weak self] in self?.scanFinished() }
 
         sidebarVC.onCheckedChanged = { [weak self] in self?.reloadGrid() }
+        sidebarVC.dateBadgeCheck.target = self
+        sidebarVC.dateBadgeCheck.action = #selector(toggleDateBadge(_:))
+        sidebarVC.dateBadgeCheck.state = showDateBadge ? .on : .off
+        dateBadgeButton = sidebarVC.dateBadgeCheck
+        sidebarVC.sizeBadgeCheck.target = self
+        sidebarVC.sizeBadgeCheck.action = #selector(toggleSizeBadge(_:))
+        sidebarVC.sizeBadgeCheck.state = showSizeBadge ? .on : .off
+        sizeBadgeButton = sidebarVC.sizeBadgeCheck
+        sidebarVC.filterPanel.onChange = { [weak self] filter in
+            self?.currentFilter = filter
+            self?.reloadGrid()
+        }
+        sidebarVC.onAlbumChanged = { [weak self] kind in
+            self?.album = kind
+            self?.reloadGrid()
+        }
+        sidebarVC.onStartSorting = { [weak self] in self?.startRioSorting(nil) }
+        sidebarVC.onTrashOther = { [weak self] in self?.trashManualOthers(nil) }
 
         gridVC.collectionView.onOpen = { [weak self] index in self?.openViewer(at: index) }
         gridVC.collectionView.onDropFolder = { [weak self] url in self?.setRoot(url) }
@@ -3782,8 +3648,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         menu.addItem(withTitle: "コピー", action: #selector(copy(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "回転して保存",
                      action: #selector(rotateAndSave(_:)), keyEquivalent: "")
-        menu.addItem(withTitle: "璃央として登録",
-                     action: #selector(registerRio(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "ここから璃央の仕分けを始める",
                      action: #selector(startRioSortingFromSelection(_:)), keyEquivalent: "")
         menu.addItem(withTitle: "選択した写真を「璃央」に仕分ける",
@@ -3814,35 +3678,38 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     }
 
     private func reloadGrid() {
-        applyFilter(to: store.photos(checkedPaths: sidebarVC.checkedPaths, order: sortOrder))
+        let all = store.photos(checkedPaths: sidebarVC.checkedPaths, order: sortOrder)
+        updateAlbumCounts(all)
+        if let album {
+            applyFilter(to: all.filter { !$0.isVideo && album.matches(ManualLabelStore.shared.label(for: $0)) })
+            return
+        }
+        applyFilter(to: all)
     }
 
-    /// 日付範囲フィルターは同期的に適用し、その後 人物→イラスト種類 の順で
-    /// (それぞれ有効な場合だけ・未解析の写真がある場合だけ)Vision解析をバックグラウンドで
-    /// 順番に走らせてから反映する。2つの解析を直列に繋いでいるのは、同時に大量のVision
-    /// リクエストを投げるとFaceCache/IllustrationCache双方が内部でスレッドを食い合って
-    /// 進捗表示が競合するのを避けるため。
+    /// サイドバーの「未仕分け / 璃央 / 璃央以外」の枚数(チェック中のフォルダの静止画)。
+    private func updateAlbumCounts(_ all: [PhotoItem]? = nil) {
+        let photos = (all ?? store.photos(checkedPaths: sidebarVC.checkedPaths, order: .name)).filter { !$0.isVideo }
+        var c: [SortAlbum: Int] = [:]
+        for p in photos {
+            switch ManualLabelStore.shared.label(for: p) {
+            case .rio: c[.rio, default: 0] += 1
+            case .other: c[.other, default: 0] += 1
+            case nil: c[.unlabeled, default: 0] += 1
+            }
+        }
+        sidebarVC.setAlbumCounts(c)
+    }
+
+    /// 日付範囲フィルターは同期的に適用し、その後 人物フィルターが有効なら(未解析の写真が
+    /// ある場合だけ)Vision の顔検出をバックグラウンドで走らせてから反映する。
     private func applyFilter(to base: [PhotoItem]) {
         filterGeneration += 1
         let gen = filterGeneration
         var dateFiltered = currentFilter.dateRange.apply(to: base)
-        // 手動仕分けでの絞り込み(静止画のみ・メモリ上の照合だけなので同期で済む)
-        if currentFilter.manualFilter != .all {
-            let mf = currentFilter.manualFilter
-            dateFiltered = dateFiltered.filter { item in
-                guard !item.isVideo else { return false }
-                let l = ManualLabelStore.shared.label(for: item)
-                switch mf {
-                case .all: return true
-                case .rio: return l == .rio
-                case .other: return l == .other
-                case .unlabeled: return l == nil
-                }
-            }
-        }
-        // 人物/イラスト種類フィルターと画質順ソートは静止画専用(Vision解析・ブレ判定は
+        // 人物フィルターと画質順ソートは静止画専用(Vision解析・ブレ判定は
         // 動画に適用できない)。これらが有効な間は動画をグリッドから除外する。
-        if currentFilter.personFilter != .all || currentFilter.illustrationFilter != .all || currentFilter.rioFilter != .all || sortOrder.showsQuality {
+        if currentFilter.personFilter != .all || sortOrder.showsQuality {
             dateFiltered = dateFiltered.filter { !$0.isVideo }
         }
         applyPersonFilter(to: dateFiltered, gen: gen, baseCount: base.count)
@@ -3850,23 +3717,26 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
 
     private func applyPersonFilter(to items: [PhotoItem], gen: Int, baseCount: Int) {
         guard currentFilter.personFilter != .all else {
-            applyIllustrationFilter(to: items, gen: gen, baseCount: baseCount)
+            filterPanel.setStatus("")
+            applyQualitySort(to: items, gen: gen, baseCount: baseCount)
             return
         }
 
         let missing = items.filter { faceCache.result(for: $0) == nil }
         guard !missing.isEmpty else {
-            applyIllustrationFilter(to: personFiltered(items), gen: gen, baseCount: baseCount)
+            filterPanel.setStatus("")
+            applyQualitySort(to: personFiltered(items), gen: gen, baseCount: baseCount)
             return
         }
 
-        filterPopoverVC?.setStatus("顔を検出中… 0 / \(missing.count)")
+        filterPanel.setStatus("顔を検出中… 0 / \(missing.count)")
         faceCache.analyze(missing, progress: { [weak self] done, total in
             guard let self = self, self.filterGeneration == gen else { return }
-            self.filterPopoverVC?.setStatus("顔を検出中… \(done) / \(total)")
+            self.filterPanel.setStatus("顔を検出中… \(done) / \(total)")
         }, completion: { [weak self] in
             guard let self = self, self.filterGeneration == gen else { return }
-            self.applyIllustrationFilter(to: self.personFiltered(items), gen: gen, baseCount: baseCount)
+            self.filterPanel.setStatus("")
+            self.applyQualitySort(to: self.personFiltered(items), gen: gen, baseCount: baseCount)
         })
     }
 
@@ -3877,77 +3747,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             case .all: return true
             case .hasPerson: return has
             case .noPerson: return !has
-            }
-        }
-    }
-
-    private func applyIllustrationFilter(to items: [PhotoItem], gen: Int, baseCount: Int) {
-        guard currentFilter.illustrationFilter != .all else {
-            filterPopoverVC?.setStatus("")
-            applyRioFilter(to: items, gen: gen, baseCount: baseCount)
-            return
-        }
-
-        let missing = items.filter { illustrationCache.result(for: $0) == nil }
-        guard !missing.isEmpty else {
-            filterPopoverVC?.setStatus("")
-            applyRioFilter(to: illustrationFiltered(items), gen: gen, baseCount: baseCount)
-            return
-        }
-
-        filterPopoverVC?.setStatus("種類を判定中… 0 / \(missing.count)")
-        illustrationCache.analyze(missing, progress: { [weak self] done, total in
-            guard let self = self, self.filterGeneration == gen else { return }
-            self.filterPopoverVC?.setStatus("種類を判定中… \(done) / \(total)")
-        }, completion: { [weak self] in
-            guard let self = self, self.filterGeneration == gen else { return }
-            self.filterPopoverVC?.setStatus("")
-            self.applyRioFilter(to: self.illustrationFiltered(items), gen: gen, baseCount: baseCount)
-        })
-    }
-
-    private func applyRioFilter(to items: [PhotoItem], gen: Int, baseCount: Int) {
-        guard currentFilter.rioFilter != .all else {
-            applyQualitySort(to: items, gen: gen, baseCount: baseCount)
-            return
-        }
-        guard RioReferenceStore.shared.count > 0 else {
-            filterPopoverVC?.setStatus("先に「表示 > 選択中の写真を璃央として登録」で写真を登録してください")
-            applyQualitySort(to: items, gen: gen, baseCount: baseCount)
-            return
-        }
-        let missing = items.filter { rioCache.distance(for: $0) == nil }
-        guard !missing.isEmpty else {
-            filterPopoverVC?.setStatus("")
-            applyQualitySort(to: rioFiltered(items), gen: gen, baseCount: baseCount)
-            return
-        }
-        filterPopoverVC?.setStatus("璃央を判定中… 0 / \(missing.count)")
-        rioCache.analyze(missing, progress: { [weak self] done, total in
-            guard let self = self, self.filterGeneration == gen else { return }
-            self.filterPopoverVC?.setStatus("璃央を判定中… \(done) / \(total)")
-        }, completion: { [weak self] in
-            guard let self = self, self.filterGeneration == gen else { return }
-            self.filterPopoverVC?.setStatus("")
-            self.applyQualitySort(to: self.rioFiltered(items), gen: gen, baseCount: baseCount)
-        })
-    }
-
-    private func rioFiltered(_ items: [PhotoItem]) -> [PhotoItem] {
-        let th = currentFilter.rioThreshold
-        return items.filter { item in
-            let isRio = (rioCache.distance(for: item) ?? .infinity) <= th
-            return currentFilter.rioFilter == .rio ? isRio : !isRio
-        }
-    }
-
-    private func illustrationFiltered(_ items: [PhotoItem]) -> [PhotoItem] {
-        items.filter { item in
-            let isIllust = illustrationCache.result(for: item) ?? false
-            switch currentFilter.illustrationFilter {
-            case .all: return true
-            case .illustrationOnly: return isIllust
-            case .photoOnly: return !isIllust
             }
         }
     }
@@ -4037,7 +3836,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             v.onStep = { [weak self] d in self?.stepViewer(d) }
             v.onAutoAdvance = { [weak self] in self?.stepViewer(1) }
             v.autoplayNext = autoplayNextVideo
-            v.onRegisterRio = { [weak self] fp, key in self?.registerRioPrint(fp, key: key) }
             viewer = v
         }
         viewerIndex = index
@@ -4231,34 +4029,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         showSizeBadge.toggle()
     }
 
-    /// 選択中の写真(璃央が主役で写っているもの)から最大の顔を参照として登録する(`RioMatcher.swift`)。
-    @objc func registerRio(_ sender: Any?) {
-        let photos = targetPhotos().filter { !$0.isVideo }
-        guard !photos.isEmpty else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            var found: [(key: String, print: VNFeaturePrintObservation)] = []
-            for p in photos {
-                if let best = RioFaceAnalyzer.facePrints(url: p.url).max(by: { $0.area < $1.area }) {
-                    found.append((p.cacheKey, best.print))
-                }
-            }
-            DispatchQueue.main.async { [weak self] in
-                guard let self = self else { return }
-                let added = RioReferenceStore.shared.add(found)
-                if added > 0 {
-                    self.rioCache.reset()
-                    if self.currentFilter.rioFilter != .all { self.reloadGrid() }
-                }
-                let alert = NSAlert()
-                alert.messageText = "\(added) 枚を新しく登録しました"
-                var info = "選択 \(photos.count) 枚のうち、顔なし \(photos.count - found.count) 枚、登録済みのためスキップ \(found.count - added) 枚。"
-                info += "登録済み合計: \(RioReferenceStore.shared.count) 枚。複数人が写っている写真では最も大きい顔が使われます。"
-                alert.informativeText = info
-                alert.runModal()
-            }
-        }
-    }
-
     // MARK: 手動仕分け(`SortMode.swift`)
 
     private var sortOverlay: SortOverlay?
@@ -4270,8 +4040,8 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         let targets = gridVC.selectedItems.filter { !$0.isVideo }
         guard !targets.isEmpty else { return }
         for t in targets { ManualLabelStore.shared.set(label, for: t) }
-        // 仕分けフィルター中は、変更した写真が一覧から外れる/入るので再フィルターする
-        if currentFilter.manualFilter != .all { reloadGrid() }
+        // アルバムの枚数が変わり、アルバム表示中は一覧から外れる/入るので作り直す
+        reloadGrid()
         let name = label == .rio ? "璃央" : (label == .other ? "璃央以外" : "未仕分け")
         window?.subtitle = "\(targets.count) 枚を「\(name)」にしました"
     }
@@ -4292,6 +4062,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         guard let cv = window?.contentView, store.rootURL != nil else { return }
         closeViewer()
         var items = gridVC.items.filter { !$0.isVideo && ManualLabelStore.shared.label(for: $0) == nil }
+        // 「璃央」「璃央以外」アルバムを表示中など、グリッドに未仕分けが無いときは
+        // チェック中のフォルダの未仕分けすべてを対象にする。
+        if items.isEmpty, start == nil {
+            items = store.photos(checkedPaths: sidebarVC.checkedPaths, order: .name)
+                .filter { !$0.isVideo && ManualLabelStore.shared.label(for: $0) == nil }
+        }
         // 「ここから」: 選択した写真(以降)から始める。選択写真自体が仕分け済みでも、
         // グリッド上でそれ以降にある未仕分けの写真から始まる。
         if let start, let pos = gridVC.items.firstIndex(of: start) {
@@ -4301,11 +4077,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         guard !items.isEmpty else {
             let a = NSAlert()
             a.messageText = "仕分けする写真がありません"
-            a.informativeText = "表示中の写真はすべて仕分け済み(または動画のみ)です。"
+            a.informativeText = "チェック中のフォルダの写真はすべて仕分け済み(または動画のみ)です。"
             a.runModal()
             return
         }
-        let o = SortOverlay(frame: cv.bounds, items: items)
+        // 表示順はランダム(グリッドの並び順に関係なく、毎回シャッフルして1枚ずつ出す)。
+        let o = SortOverlay(frame: cv.bounds, items: items.shuffled())
         o.autoresizingMask = [.width, .height]
         o.onExit = { [weak self] in self?.endRioSorting() }
         cv.addSubview(o)
@@ -4316,7 +4093,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     private func endRioSorting() {
         sortOverlay?.removeFromSuperview()
         sortOverlay = nil
-        if currentFilter.manualFilter != .all { reloadGrid() }
+        reloadGrid()
         window?.makeFirstResponder(gridVC.collectionView)
     }
 
@@ -4330,8 +4107,11 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             a.runModal()
             return
         }
+        let unlabeled = store.photos(checkedPaths: sidebarVC.checkedPaths, order: .name)
+            .filter { !$0.isVideo && ManualLabelStore.shared.label(for: $0) == nil }.count
         a.messageText = "\(targets.count) 枚の「璃央以外」の写真をゴミ箱に入れますか?"
         a.informativeText = "チェック中のフォルダ内が対象です。ゴミ箱からは元に戻せます。"
+            + (unlabeled > 0 ? "\n\nまだ仕分けていない写真が \(unlabeled) 枚あります(これらはゴミ箱に入りません)。" : "")
         a.addButton(withTitle: "ゴミ箱に入れる")
         a.addButton(withTitle: "キャンセル")
         guard a.runModal() == .alertFirstButtonReturn else { return }
@@ -4345,6 +4125,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         }
         ManualLabelStore.shared.remove(paths: Array(removed))
         syncAfterExternalTrash(removed)
+        reloadGrid()
         if !failures.isEmpty { showTrashFailureAlert(failures) }
     }
 
@@ -4357,25 +4138,7 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         a.addButton(withTitle: "キャンセル")
         guard a.runModal() == .alertFirstButtonReturn else { return }
         ManualLabelStore.shared.clear()
-        if currentFilter.manualFilter != .all { reloadGrid() }
-    }
-
-    /// ビューアで範囲選択した領域の特徴量を登録する(結果はビューアのトーストで知らせる)。
-    private func registerRioPrint(_ fp: VNFeaturePrintObservation, key: String) {
-        let added = RioReferenceStore.shared.add([(key: key, print: fp)])
-        if added > 0 {
-            rioCache.reset()
-            if currentFilter.rioFilter != .all { reloadGrid() }
-            viewer?.showToast("璃央として登録しました(合計 \(RioReferenceStore.shared.count) 枚)")
-        } else {
-            viewer?.showToast("登録済みの範囲のためスキップしました")
-        }
-    }
-
-    @objc func resetRioRegistrations(_ sender: Any?) {
-        RioReferenceStore.shared.clear()
-        rioCache.reset()
-        if currentFilter.rioFilter != .all { reloadGrid() }
+        reloadGrid()
     }
 
     /// 通常視聴ビューアでの動画自動連続再生のオン/オフ(2026-09-07追加)。
@@ -4431,16 +4194,12 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
              #selector(labelSelectionClear(_:)):
             return gridVC.selectedItems.contains { !$0.isVideo }
         case #selector(startRioSorting(_:)), #selector(startRioSortingFromSelection(_:)):
-            return store.rootURL != nil && !gridVC.items.isEmpty
+            return store.rootURL != nil
         case #selector(trashManualOthers(_:)):
             return store.rootURL != nil && ManualLabelStore.shared.counts.other > 0
         case #selector(resetManualLabels(_:)):
             let c = ManualLabelStore.shared.counts
             return c.rio + c.other > 0
-        case #selector(registerRio(_:)):
-            return !targetPhotos().isEmpty
-        case #selector(resetRioRegistrations(_:)):
-            return RioReferenceStore.shared.count > 0
         case #selector(toggleAutoplayNext(_:)):
             menuItem.state = autoplayNextVideo ? .on : .off
             return true
@@ -4458,9 +4217,9 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
     // MARK: toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.toggleSidebar, Self.reloadItemID, Self.sortItemID, Self.filterItemID,
-         Self.dateBadgeItemID, Self.sizeBadgeItemID, Self.autoplayNextItemID,
-         Self.slideshowItemID, Self.rioSortItemID, .flexibleSpace, Self.thumbSliderItemID]
+        [.toggleSidebar, Self.reloadItemID, Self.sortItemID,
+         Self.autoplayNextItemID,
+         Self.slideshowItemID, .flexibleSpace, Self.thumbSliderItemID]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -4498,20 +4257,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             item.view = button
             return item
         }
-        if itemIdentifier == Self.filterItemID {
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            item.label = "フィルター"
-            item.paletteLabel = "フィルター"
-            let button = NSButton(
-                image: NSImage(systemSymbolName: "line.3.horizontal.decrease.circle",
-                               accessibilityDescription: "フィルター") ?? NSImage(),
-                target: self, action: #selector(toggleFilterPopover(_:)))
-            button.bezelStyle = .texturedRounded
-            // マウスを乗せたら機能名を出す(アイコンだけだと何のボタンか分からないため)。
-            button.toolTip = item.label
-            item.view = button
-            return item
-        }
         if itemIdentifier == Self.sortItemID {
             let item = NSToolbarItem(itemIdentifier: itemIdentifier)
             item.label = "並び替え"
@@ -4521,46 +4266,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
                                accessibilityDescription: "並び替え") ?? NSImage(),
                 target: self, action: #selector(toggleSortPopover(_:)))
             button.bezelStyle = .texturedRounded
-            // マウスを乗せたら機能名を出す(アイコンだけだと何のボタンか分からないため)。
-            button.toolTip = item.label
-            item.view = button
-            return item
-        }
-        if itemIdentifier == Self.dateBadgeItemID {
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            item.label = "月日を表示"
-            item.paletteLabel = "月日を表示"
-            let button = NSButton(
-                image: NSImage(systemSymbolName: "calendar",
-                               accessibilityDescription: "サムネイルに月日を表示") ?? NSImage(),
-                target: self, action: #selector(toggleDateBadge(_:)))
-            button.bezelStyle = .texturedRounded
-            // オン/オフが見た目で分かるトグルボタンにする(メニュー項目のチェックマークと
-            // 違い、押した状態が残るボタンが欲しいというユーザー要望への対応、
-            // 2026-09-07)。`.pushOnPushOff`はクリックのたびに`state`を`.on`/`.off`で
-            // 自動反転するが、ここでは`toggleDateBadge(_:)`側の`showDateBadge`が
-            // 真実の状態(source of truth)なので、ボタンの`state`はクリック直後の
-            // 自動反転に任せず`showDateBadge`のdidSetで毎回明示的に同期し直す。
-            button.setButtonType(.pushOnPushOff)
-            button.state = showDateBadge ? .on : .off
-            dateBadgeButton = button
-            // マウスを乗せたら機能名を出す(アイコンだけだと何のボタンか分からないため)。
-            button.toolTip = item.label
-            item.view = button
-            return item
-        }
-        if itemIdentifier == Self.sizeBadgeItemID {
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            item.label = "ファイルサイズを表示"
-            item.paletteLabel = "ファイルサイズを表示"
-            let button = NSButton(
-                image: NSImage(systemSymbolName: "scalemass",
-                               accessibilityDescription: "サムネイルにファイルサイズを表示") ?? NSImage(),
-                target: self, action: #selector(toggleSizeBadge(_:)))
-            button.bezelStyle = .texturedRounded
-            button.setButtonType(.pushOnPushOff)
-            button.state = showSizeBadge ? .on : .off
-            sizeBadgeButton = button
             // マウスを乗せたら機能名を出す(アイコンだけだと何のボタンか分からないため)。
             button.toolTip = item.label
             item.view = button
@@ -4580,21 +4285,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
             autoplayNextButton = button
             // マウスを乗せたら機能名を出す(アイコンだけだと何のボタンか分からないため)。
             button.toolTip = item.label
-            item.view = button
-            return item
-        }
-        if itemIdentifier == Self.rioSortItemID {
-            let item = NSToolbarItem(itemIdentifier: itemIdentifier)
-            item.label = "璃央仕分け"
-            item.paletteLabel = "璃央仕分け"
-            let button = NSButton(
-                image: NSImage(systemSymbolName: "rectangle.stack.badge.person.crop",
-                               accessibilityDescription: "璃央仕分け")
-                    ?? NSImage(systemSymbolName: "person.crop.circle", accessibilityDescription: "璃央仕分け")
-                    ?? NSImage(),
-                target: self, action: #selector(startRioSorting(_:)))
-            button.bezelStyle = .texturedRounded
-            button.toolTip = "璃央仕分け(→ 璃央 / ← 璃央以外)を始める"
             item.view = button
             return item
         }
@@ -4637,28 +4327,6 @@ final class MainWindowController: NSWindowController, NSToolbarDelegate, NSMenuI
         pop.behavior = .transient
         pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
         sortPopover = pop
-    }
-
-    @objc private func toggleFilterPopover(_ sender: NSButton) {
-        if let pop = filterPopover, pop.isShown {
-            pop.performClose(nil)
-            return
-        }
-        let vc = filterPopoverVC ?? {
-            let vc = FilterPopoverViewController()
-            vc.onChange = { [weak self] filter in
-                guard let self = self else { return }
-                self.currentFilter = filter
-                self.reloadGrid()
-            }
-            filterPopoverVC = vc
-            return vc
-        }()
-        let pop = NSPopover()
-        pop.contentViewController = vc
-        pop.behavior = .transient
-        pop.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-        filterPopover = pop
     }
 
     @objc private func toggleSlideshowSettingsPopover(_ sender: NSButton) {
@@ -4816,11 +4484,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                          action: #selector(MainWindowController.toggleSizeBadge(_:)), keyEquivalent: "")
         viewMenu.addItem(withTitle: "動画を自動再生",
                          action: #selector(MainWindowController.toggleAutoplayNext(_:)), keyEquivalent: "")
-        viewMenu.addItem(NSMenuItem.separator())
-        viewMenu.addItem(withTitle: "選択中の写真を璃央として登録",
-                         action: #selector(MainWindowController.registerRio(_:)), keyEquivalent: "")
-        viewMenu.addItem(withTitle: "璃央の登録をリセット",
-                         action: #selector(MainWindowController.resetRioRegistrations(_:)), keyEquivalent: "")
         viewMenu.addItem(NSMenuItem.separator())
         viewMenu.addItem(withTitle: "璃央の仕分けを始める(→璃央 / ←璃央以外)",
                          action: #selector(MainWindowController.startRioSorting(_:)), keyEquivalent: "")

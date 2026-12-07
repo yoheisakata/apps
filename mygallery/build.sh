@@ -18,7 +18,6 @@ BIN="$DIR/build/mygallery"
 SRC="$DIR/Sources/main.swift"
 GALLERY_SETTINGS_SRC="$DIR/Sources/GallerySettings.swift"
 SLIDESHOW_SRC="$DIR/Sources/SlideshowController.swift"
-RIO_SRC="$DIR/Sources/RioMatcher.swift"
 SORT_SRC="$DIR/Sources/SortMode.swift"
 APP="$DIR/build/MyGallery.app"
 INSTALL_DIR="/Applications/MyApplications"
@@ -35,13 +34,13 @@ build() {
   mkdir -p "$DIR/build"
   echo "Building mygallery…"
   swiftc -O -target "arm64-apple-macosx${MIN_MACOS}" -framework AppKit -framework Vision -framework AVFoundation -framework AVKit \
-    -o "$BIN" "$SRC" "$GALLERY_SETTINGS_SRC" "$SLIDESHOW_SRC" "$RIO_SRC" "$SORT_SRC"
+    -o "$BIN" "$SRC" "$GALLERY_SETTINGS_SRC" "$SLIDESHOW_SRC" "$SORT_SRC"
   echo "Built $BIN"
 }
 
 needs_build() {
   [ ! -x "$BIN" ] || [ "$SRC" -nt "$BIN" ] || [ "$GALLERY_SETTINGS_SRC" -nt "$BIN" ] \
-     || [ "$SLIDESHOW_SRC" -nt "$BIN" ] || [ "$RIO_SRC" -nt "$BIN" ] || [ "$SORT_SRC" -nt "$BIN" ]
+     || [ "$SLIDESHOW_SRC" -nt "$BIN" ] || [ "$SORT_SRC" -nt "$BIN" ]
 }
 
 # Build the .icns from the master Resources/AppIcon.png if one exists.
