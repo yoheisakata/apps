@@ -111,6 +111,7 @@ struct Dashboard {
     var monthly = PeriodData()
     var weekly = PeriodData()
     var alerts: [SpendAlert] = []
+    var subscriptions: [Smart.Subscription] = []  // 定期支払い(直近12か月)
     var holdingGroups: [HoldingGroup] = []      // 保有銘柄(口座別、時価の大きい順)
     var accountShort: [String: String] = [:]    // 明細表示用の短縮名
     // 投資タブの推移: 保有銘柄カードと同じ個別株口座の残高合計。
@@ -456,6 +457,7 @@ struct Dashboard {
         monthly = build(keyOf: monthKey, label: { $0 }, limit: 12)
         weekly = build(keyOf: weekKey, label: weekLabel, limit: 12)
         alerts = Self.buildAlerts(spends: spends)
+        subscriptions = Smart.subscriptions(h)
     }
 
     static func percentile(_ sorted: [Double], _ p: Double) -> Double {

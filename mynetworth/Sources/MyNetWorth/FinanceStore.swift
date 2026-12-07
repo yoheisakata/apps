@@ -7,6 +7,8 @@ final class FinanceStore: ObservableObject {
         didSet { cachedDashboard = nil }
     }
     @Published var isFetching = false
+    // カテゴリ別の月次予算(アイコン -> 月額)。budgets.json に保存する。
+    @Published var budgets: [String: Double] = BudgetFile.load()
     @Published var lastError: String?
     // 保有銘柄の現在株価(ティッカー -> 現在値)。取得できた分だけ入る。
     @Published var quotes: [String: QuoteService.Quote] = [:]
@@ -77,6 +79,11 @@ final class FinanceStore: ObservableObject {
             throw NSError(domain: "MyNetWorth", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: err])
         }
+    }
+
+    func saveBudgets(_ new: [String: Double]) {
+        budgets = new
+        try? BudgetFile.save(new)
     }
 
     func loadDemo() {

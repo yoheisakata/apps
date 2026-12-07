@@ -33,6 +33,8 @@ swift build                          # コンパイル確認のみ(GUI 起動・
 | `FixedBudget.swift` | 固定収支タブ。`~/github/apps/mynetworth/2026_Sakata_支出表.md` を直接読む軽量 md パーサー(見出し/表/引用/区切り/太字のみ対応) |
 | `Receipts.swift` | レシートのデータ層: ReceiptStore、Vision OCR、FoundationModels 抽出、CSV 出力 |
 | `ReceiptsTab.swift` | レシート UI: 一覧(取り込み・編集)と集計(Schedule C 行別ロールアップ) |
+| `Smart.swift` | 予算(`budgets.json`)・定期支払い検出・同期切れ口座検出・通知(`--fetch` 後に osascript)・先月の月次レポート(`reports/yyyy-MM.md`)。すべてローカル計算 |
+| `SmartViews.swift` | 増減の内訳カード(メイン)、予算カードと編集シート・定期支払いカード(月) |
 
 ## 変更時の注意
 

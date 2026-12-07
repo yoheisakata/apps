@@ -115,6 +115,7 @@ struct DashboardView: View {
             TabView {
                 DashboardTab {
                     NetWorthCard(d: d)
+                    AttributionCard(d: d)
                     AccountsCard(groups: d.accountGroups)
                     AlertsCard(alerts: d.alerts)
                     CategoryTrendCard(data: d.monthly)
@@ -130,6 +131,8 @@ struct DashboardView: View {
 
                 DashboardTab {
                     CashflowCard(unitLabel: "か月", data: d.monthly)
+                    BudgetCard()
+                    SubscriptionsCard(subs: d.subscriptions)
                     BreakdownCard(title: "月の内訳", data: d.monthly)
                     TxnsCard(title: "日毎の支出", d: d, data: d.monthly)
                 }
