@@ -180,7 +180,7 @@ swift run           # 開発ビルド（ウィンドウ起動）
 ./install.sh        # ビルド → /Applications/MyApplications へコピー → 起動
 ```
 
-アイコンは `swift make-icon.swift` で再生成（白背景 + 紫のドル袋シルエット。中央の白い「$」）。
+アイコンは `swift make-icon.swift` で再生成（白背景 + 紫の南京錠シルエット。鍵穴は白抜き）。
 
 ## 初回の使い方
 

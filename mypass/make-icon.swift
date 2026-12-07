@@ -1,5 +1,5 @@
 #!/usr/bin/env swift
-// 白背景に紫のドル袋（口をひもで結んだ袋＋中央の白い「$」）を描いたアイコンを生成する。
+// 白背景に紫の頑丈な南京錠（太いシャックル＋角のあるボディ＋鍵穴）を描いたアイコンを生成する。
 //   実行: swift make-icon.swift   →  AppIcon.icns と AppIcon.iconset/ を出力
 import AppKit
 
@@ -29,58 +29,51 @@ func renderIcon(pixels: Int) -> NSBitmapImageRep {
 
     let cx = s / 2
 
-    // ── 袋の本体: 上がすぼまり（口の下のくびれ）、下がふくらんだ形。
-    // 上端 0.66s（口）→ 下端 0.17s（底）。
-    let bag = CGMutablePath()
-    bag.move(to: CGPoint(x: cx - s * 0.13, y: s * 0.66))
-    bag.addCurve(to: CGPoint(x: cx - s * 0.31, y: s * 0.17),
-                 control1: CGPoint(x: cx - s * 0.20, y: s * 0.58),
-                 control2: CGPoint(x: cx - s * 0.36, y: s * 0.38))
-    bag.addQuadCurve(to: CGPoint(x: cx + s * 0.31, y: s * 0.17),
-                     control: CGPoint(x: cx, y: s * 0.13))
-    bag.addCurve(to: CGPoint(x: cx + s * 0.13, y: s * 0.66),
-                 control1: CGPoint(x: cx + s * 0.36, y: s * 0.38),
-                 control2: CGPoint(x: cx + s * 0.20, y: s * 0.58))
-    bag.closeSubpath()
+    // ── ボディ（南京錠の本体）: 幅広・低めの角丸矩形。頑丈さを出すため太めにとる
+    let bodyWidth = s * 0.56
+    let bodyHeight = s * 0.40
+    let bodyBottom = s * 0.19
+    let bodyTop = bodyBottom + bodyHeight
+    let bodyRect = CGRect(x: cx - bodyWidth / 2, y: bodyBottom, width: bodyWidth, height: bodyHeight)
+    let bodyPath = CGPath(roundedRect: bodyRect, cornerWidth: s * 0.05, cornerHeight: s * 0.05, transform: nil)
 
-    cg.setFillColor(purpleBottom.cgColor)
-    cg.addPath(bag)
-    cg.fillPath()
+    // ── シャックル（U字の掛け金）: 太いストロークの半円アーチ＋両脚
+    // 脚はボディの上端より少し内側まで差し込み、継ぎ目を隠す。
+    let shackleCenterY = bodyTop + s * 0.02
+    let shackleRadius = s * 0.155
+    let shackleWidth = s * 0.095
+    let shackle = CGMutablePath()
+    shackle.move(to: CGPoint(x: cx - shackleRadius, y: bodyTop - s * 0.06))
+    shackle.addLine(to: CGPoint(x: cx - shackleRadius, y: shackleCenterY))
+    shackle.addArc(center: CGPoint(x: cx, y: shackleCenterY), radius: shackleRadius,
+                   startAngle: .pi, endAngle: 0, clockwise: true)
+    shackle.addLine(to: CGPoint(x: cx + shackleRadius, y: bodyTop - s * 0.06))
 
-    // ── 口のひも: 袋の口に巻いた帯（白い縁取りで袋との境目を見せる）
-    let bandRect = CGRect(x: cx - s * 0.17, y: s * 0.625, width: s * 0.34, height: s * 0.07)
-    let bandPath = CGPath(roundedRect: bandRect, cornerWidth: s * 0.02, cornerHeight: s * 0.02, transform: nil)
-    cg.setStrokeColor(NSColor.white.cgColor)
-    cg.setLineWidth(s * 0.02)
-    cg.addPath(bandPath)
+    cg.setStrokeColor(purpleBottom.cgColor)
+    cg.setLineWidth(shackleWidth)
+    cg.setLineCap(.butt)
+    cg.setLineJoin(.miter)
+    cg.addPath(shackle)
     cg.strokePath()
+
+    // ボディを塗る（シャックルの脚の下端を覆う）
     cg.setFillColor(purpleBottom.cgColor)
-    cg.addPath(bandPath)
+    cg.addPath(bodyPath)
     cg.fillPath()
 
-    // ── 結び目のリボン: 左右の輪（ひねった楕円）と中央の結び目
-    let loopSize = CGSize(width: s * 0.11, height: s * 0.065)
-    for (dx, angle) in [(-0.065, CGFloat.pi / 7), (0.065, -CGFloat.pi / 7)] {
-        cg.saveGState()
-        cg.translateBy(x: cx + s * CGFloat(dx), y: s * 0.745)
-        cg.rotate(by: angle)
-        cg.setFillColor(purpleBottom.cgColor)
-        cg.fillEllipse(in: CGRect(x: -loopSize.width / 2, y: -loopSize.height / 2,
-                                  width: loopSize.width, height: loopSize.height))
-        cg.restoreGState()
-    }
-    cg.setFillColor(purpleBottom.cgColor)
-    cg.fillEllipse(in: CGRect(x: cx - s * 0.035, y: s * 0.70, width: s * 0.07, height: s * 0.07))
-
-    // ── 中央の「$」（白）
-    let dollar = "$" as NSString
-    let attrs: [NSAttributedString.Key: Any] = [
-        .font: NSFont.systemFont(ofSize: s * 0.42, weight: .heavy),
-        .foregroundColor: NSColor.white,
-    ]
-    let size = dollar.size(withAttributes: attrs)
-    dollar.draw(at: NSPoint(x: cx - size.width / 2, y: s * 0.40 - size.height / 2),
-                withAttributes: attrs)
+    // ── 鍵穴: ボディ内に白で抜く（円＋下向きのスロット）
+    let holeCenter = CGPoint(x: cx, y: bodyBottom + bodyHeight * 0.58)
+    let holeRadius = s * 0.058
+    let slotWidth = s * 0.056
+    let slotHeight = s * 0.13
+    let keyhole = CGMutablePath()
+    keyhole.addEllipse(in: CGRect(x: holeCenter.x - holeRadius, y: holeCenter.y - holeRadius,
+                                  width: holeRadius * 2, height: holeRadius * 2))
+    keyhole.addRect(CGRect(x: holeCenter.x - slotWidth / 2, y: holeCenter.y - slotHeight,
+                           width: slotWidth, height: slotHeight))
+    cg.setFillColor(NSColor.white.cgColor)
+    cg.addPath(keyhole)
+    cg.fillPath()
 
     NSGraphicsContext.restoreGraphicsState()
     return rep
