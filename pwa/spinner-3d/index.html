@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0f1420">
+<title>3D スピナー</title>
+<style>
+:root{--dur:2.4s;--bg:#0f1420;--fg:#e8edf7;--mut:#8b96ad}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%}
+body{background:radial-gradient(circle at 50% 35%,#1d2640,var(--bg) 70%);color:var(--fg);font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif;display:flex;flex-direction:column;align-items:center;min-height:100vh;user-select:none;-webkit-user-select:none}
+header{text-align:center;padding:22px 16px 4px}
+h1{font-size:20px;font-weight:700}
+.ver{font-size:11px;color:var(--mut);margin-top:4px}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;padding:10px 12px}
+button{font:inherit;font-size:14px;color:var(--fg);background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.15);border-radius:999px;padding:8px 16px;cursor:pointer}
+button[aria-pressed=true]{background:#6ea8ff;color:#0b1222;border-color:#6ea8ff;font-weight:700}
+.stage{flex:1;width:100%;min-height:320px;display:flex;align-items:center;justify-content:center;perspective:800px}
+.mode{display:none;width:100%;height:100%;align-items:center;justify-content:center}
+body[data-mode=cube] .m-cube,body[data-mode=ring] .m-ring,body[data-mode=coin] .m-coin{display:flex}
+.box{position:relative;width:200px;height:200px;transform-style:preserve-3d}
+.tilt{transform:rotateX(-18deg)}
+/* 回転の中心(0x0)。子要素は中心からの相対位置で配置する */
+.anc{position:absolute;left:50%;top:50%;width:0;height:0;transform-style:preserve-3d}
+.anim{animation:spinY var(--dur) linear infinite}
+.m-cube .anc{animation:tumble var(--dur) linear infinite}
+.paused .anim{animation-play-state:paused}
+@keyframes spinY{to{transform:rotateY(360deg)}}
+@keyframes tumble{to{transform:rotateX(360deg) rotateY(720deg)}}
+@media (prefers-reduced-motion:reduce){.anim{animation-duration:calc(var(--dur)*4)}}
+
+/* キューブ */
+.cube{position:absolute;left:-50px;top:-50px;width:100px;height:100px;transform-style:preserve-3d}
+.f{position:absolute;inset:0;border-radius:16px;border:2px solid rgba(255,255,255,.55);background:linear-gradient(135deg,rgba(130,185,255,.95),rgba(50,100,220,.75));box-shadow:inset 0 0 22px rgba(255,255,255,.3)}
+.f:nth-child(1){transform:translateZ(50px)}
+.f:nth-child(2){transform:rotateY(90deg) translateZ(50px)}
+.f:nth-child(3){transform:rotateY(180deg) translateZ(50px)}
+.f:nth-child(4){transform:rotateY(-90deg) translateZ(50px)}
+.f:nth-child(5){transform:rotateX(90deg) translateZ(50px)}
+.f:nth-child(6){transform:rotateX(-90deg) translateZ(50px)}
+
+/* リング(光る玉) */
+.dot{position:absolute;left:-9px;top:-9px;width:18px;height:18px;border-radius:50%;background:radial-gradient(circle at 32% 30%,#fff 0,#ffb19a 25%,#ff7a4d 55%,#7a2a14 100%);box-shadow:0 0 12px rgba(255,138,101,.45);transform:rotateY(calc(var(--i)*30deg)) translateZ(72px)}
+
+/* コイン(厚み付き) */
+.layer{position:absolute;left:-60px;top:-60px;width:120px;height:120px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fff3b0,#f5c542 40%,#b57f12 100%);transform:translateZ(calc(var(--z)*1px))}
+.face{position:absolute;left:-60px;top:-60px;width:120px;height:120px;display:grid;place-items:center;font-size:58px;font-weight:800;color:#7a5200;text-shadow:0 1px 0 #fff6}
+.face.front{transform:translateZ(8px)}
+.face.back{transform:rotateY(180deg) translateZ(8px)}
+
+.ctl{display:flex;flex-direction:column;align-items:center;gap:12px;padding:8px 16px 28px;width:100%}
+.ctl label{font-size:13px;color:var(--mut);display:flex;align-items:center;gap:10px}
+input[type=range]{width:220px;accent-color:#6ea8ff}
+.msg{font-size:14px;color:var(--mut);animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.35}}
+</style>
+</head>
+<body data-mode="cube">
+<header>
+  <h1>3D スピナー</h1>
+  <div class="ver">v1.0.0</div>
+</header>
+
+<div class="tabs">
+  <button type="button" data-set="cube" aria-pressed="true">キューブ</button>
+  <button type="button" data-set="ring" aria-pressed="false">リング</button>
+  <button type="button" data-set="coin" aria-pressed="false">コイン</button>
+</div>
+
+<div class="stage">
+  <div class="mode m-cube">
+    <div class="box">
+      <div class="anc">
+        <div class="cube">
+          <div class="f"></div><div class="f"></div><div class="f"></div>
+          <div class="f"></div><div class="f"></div><div class="f"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="mode m-ring">
+    <div class="box tilt">
+      <div class="anc anim" id="ring"></div>
+    </div>
+  </div>
+
+  <div class="mode m-coin">
+    <div class="box">
+      <div class="anc anim" id="coin"></div>
+    </div>
+  </div>
+</div>
+
+<div class="ctl">
+  <p class="msg">読み込み中…</p>
+  <label>速さ
+    <input type="range" id="speed" min="0.6" max="6" step="0.1" value="2.4">
+    <span id="speedVal">2.4s</span>
+  </label>
+  <button type="button" id="pause" aria-pressed="false">一時停止</button>
+</div>
+
+<script>
+// リングの玉を12個生成
+const ring = document.getElementById('ring');
+for (let i = 0; i < 12; i++) {
+  const d = document.createElement('div');
+  d.className = 'dot';
+  d.style.setProperty('--i', i);
+  ring.appendChild(d);
+}
+
+// コインの厚み(層)と表裏の絵柄を生成
+const coin = document.getElementById('coin');
+for (let i = 0; i < 13; i++) {
+  const l = document.createElement('div');
+  l.className = 'layer';
+  l.style.setProperty('--z', i - 6);
+  coin.appendChild(l);
+}
+const front = document.createElement('div');
+front.className = 'face front';
+front.textContent = '¥';
+const back = document.createElement('div');
+back.className = 'face back';
+back.textContent = '¥';
+coin.append(front, back);
+
+// 形の切り替え
+document.querySelectorAll('[data-set]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.body.dataset.mode = btn.dataset.set;
+    document.querySelectorAll('[data-set]').forEach(b => b.setAttribute('aria-pressed', String(b === btn)));
+  });
+});
+
+// 速さ
+const speed = document.getElementById('speed');
+const speedVal = document.getElementById('speedVal');
+speed.addEventListener('input', () => {
+  document.documentElement.style.setProperty('--dur', speed.value + 's');
+  speedVal.textContent = speed.value + 's';
+});
+
+// 一時停止
+const pause = document.getElementById('pause');
+pause.addEventListener('click', () => {
+  const on = document.body.classList.toggle('paused');
+  pause.textContent = on ? '再生' : '一時停止';
+  pause.setAttribute('aria-pressed', String(on));
+});
+</script>
+</body>
+</html>
